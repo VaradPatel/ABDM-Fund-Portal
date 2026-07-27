@@ -3,11 +3,13 @@ package abdm_nha_grant_access.example.nha_grant.service;
 import abdm_nha_grant_access.example.nha_grant.Exception.GrantException;
 import abdm_nha_grant_access.example.nha_grant.dto.ProposalFileInfo;
 import abdm_nha_grant_access.example.nha_grant.dto.ProposalResponse;
+import abdm_nha_grant_access.example.nha_grant.dto.ProposalSummaryResponse;
 import abdm_nha_grant_access.example.nha_grant.dto.ProposalUploadResponse;
 import abdm_nha_grant_access.example.nha_grant.dto.WorkflowHistoryEntry;
 import abdm_nha_grant_access.example.nha_grant.entity.Proposal;
 import abdm_nha_grant_access.example.nha_grant.entity.ProposalFile;
 import abdm_nha_grant_access.example.nha_grant.entity.ProposalWorkflowHistory;
+import abdm_nha_grant_access.example.nha_grant.entity.States;
 import abdm_nha_grant_access.example.nha_grant.entity.User;
 import abdm_nha_grant_access.example.nha_grant.enums.ProposalAction;
 import abdm_nha_grant_access.example.nha_grant.enums.ProposalCategory;
@@ -68,7 +70,7 @@ public class ProposalService {
 
     @Transactional
     public ProposalUploadResponse submitProposal(Integer stateId, String financialYear, String quarter,
-                                                  Integer categoryId, BigDecimal amountRequested,
+                                                  Integer tranche, Integer categoryId, BigDecimal amountRequested,
                                                   List<MultipartFile> ucFiles,
                                                   List<MultipartFile> reconcileFiles,
                                                   List<MultipartFile> fundAllocationFiles,
@@ -86,9 +88,18 @@ public class ProposalService {
         if (financialYear == null || financialYear.isBlank()) {
             throw new GrantException("financial_year is required");
         }
-        String normalizedQuarter = quarter == null ? "" : quarter.trim().toUpperCase();
-        if (!VALID_QUARTERS.contains(normalizedQuarter)) {
-            throw new GrantException("quarter is required and must be one of Q1, Q2, Q3, Q4");
+        String normalizedQuarter = null;
+        if (quarter != null && !quarter.isBlank()) {
+            normalizedQuarter = quarter.trim().toUpperCase();
+            if (!VALID_QUARTERS.contains(normalizedQuarter)) {
+                throw new GrantException("quarter must be one of Q1, Q2, Q3, Q4");
+            }
+        }
+        if (tranche == null) {
+            throw new GrantException("tranche is required");
+        }
+        if (tranche <= 0) {
+            throw new GrantException("tranche must be greater than 0");
         }
         ProposalCategory category = ProposalCategory.fromId(categoryId);
 
@@ -133,6 +144,7 @@ public class ProposalService {
                 .stateId(stateId)
                 .financialYear(financialYear.trim())
                 .quarter(normalizedQuarter)
+                .tranche(tranche)
                 .categoryId(category.getId())
                 .amountRequested(amountRequested)
                 .userId(user.getId())
@@ -188,8 +200,8 @@ public class ProposalService {
                 .build();
     }
 
-    public List<ProposalResponse> searchProposals(Integer stateId, String financialYear, String quarter,
-                                                   Integer categoryId, Integer status) {
+    public ProposalSummaryResponse searchProposals(Integer stateId, String financialYear, String quarter,
+                                                    Integer categoryId, Integer status) {
         String normalizedQuarter = (quarter == null || quarter.isBlank()) ? null : quarter.trim().toUpperCase();
         if (normalizedQuarter != null && !VALID_QUARTERS.contains(normalizedQuarter)) {
             throw new GrantException("quarter must be one of Q1, Q2, Q3, Q4");
@@ -205,7 +217,10 @@ public class ProposalService {
         List<Proposal> proposals =
                 proposalRepo.search(normalizedStateId, normalizedFinancialYear, normalizedQuarter, categoryId, status);
         if (proposals.isEmpty()) {
-            return List.of();
+            return ProposalSummaryResponse.builder()
+                    .totalAmountRequested(BigDecimal.ZERO)
+                    .proposals(List.of())
+                    .build();
         }
         List<Integer> proposalIds = proposals.stream().map(Proposal::getId).toList();
 
@@ -213,16 +228,31 @@ public class ProposalService {
                 .stream()
                 .collect(Collectors.groupingBy(ProposalFile::getProposalId));
 
-        return proposals.stream()
-                .map(p -> toProposalResponse(p, filesByProposal.getOrDefault(p.getId(), List.of())))
+        List<Integer> stateIds = proposals.stream().map(Proposal::getStateId).distinct().toList();
+        Map<Integer, String> stateNameById = statesRepository.findAllById(stateIds).stream()
+                .collect(Collectors.toMap(States::getId, States::getName));
+
+        List<ProposalResponse> proposalResponses = proposals.stream()
+                .map(p -> toProposalResponse(p, filesByProposal.getOrDefault(p.getId(), List.of()),
+                        stateNameById.get(p.getStateId())))
                 .toList();
+
+        BigDecimal totalAmountRequested = proposals.stream()
+                .map(Proposal::getAmountRequested)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        return ProposalSummaryResponse.builder()
+                .totalAmountRequested(totalAmountRequested)
+                .proposals(proposalResponses)
+                .build();
     }
 
-    // The NHA State Coord's response to a proposal that is pending their review: either
-    // accept it outright, or raise a query (with remarks) that bounces it back to the
-    // state bucket for edit-and-resubmit via editProposal(...) below.
+    // The NHA State Coord's response to a proposal: ACCEPT it, raise a query (with remarks)
+    // that bounces it back to the state bucket for edit-and-resubmit via editProposal(...)
+    // below, or - once already accepted - MOVE_TO_FILE to record the external file reference
+    // it was filed under.
     @Transactional
-    public ProposalResponse actionOnProposal(String requestId, String actionStr, String remarks,
+    public ProposalResponse actionOnProposal(String requestId, String actionStr, String remarks, String fileId,
                                               String actingUserEmail) {
         if (requestId == null || requestId.isBlank()) {
             throw new GrantException("requestId is required");
@@ -230,13 +260,16 @@ public class ProposalService {
         Proposal proposal = proposalRepo.findByRequestId(requestId.trim())
                 .orElseThrow(() -> new GrantException("Proposal not found for request_id " + requestId));
 
-        if (!proposal.getStatus().equals(ProposalStatus.PENDING_AT_NHA_STATE_COORD.getId())) {
-            throw new GrantException("Action can only be taken while the proposal is pending at NHA State Coord");
-        }
-
         ProposalAction action = ProposalAction.fromString(actionStr);
+        if (!proposal.getStatus().equals(action.getRequiredStatus().getId())) {
+            throw new GrantException("Action " + action + " can only be taken while the proposal is "
+                    + action.getRequiredStatus().getLabel());
+        }
         if (action.isRemarksRequired() && (remarks == null || remarks.isBlank())) {
             throw new GrantException("remarks is required when raising a query");
+        }
+        if (action.isFileIdRequired() && (fileId == null || fileId.isBlank())) {
+            throw new GrantException("fileId is required when moving a proposal to file");
         }
 
         User actingUser = userRepo.findByEmail(actingUserEmail)
@@ -244,22 +277,30 @@ public class ProposalService {
 
         proposal.setStatus(action.getResultingStatus().getId());
         proposal.setRemarks(action.isRemarksRequired() ? remarks.trim() : null);
+        if (action.isFileIdRequired()) {
+            proposal.setFileId(fileId.trim());
+        }
         proposal = proposalRepo.save(proposal);
 
-        WorkflowAction historyAction = action == ProposalAction.ACCEPT
-                ? WorkflowAction.ACCEPTED : WorkflowAction.QUERY_RAISED;
+        WorkflowAction historyAction = switch (action) {
+            case ACCEPT -> WorkflowAction.ACCEPTED;
+            case RAISE_QUERY -> WorkflowAction.QUERY_RAISED;
+            case MOVE_TO_FILE -> WorkflowAction.MOVED_TO_FILE;
+        };
         logHistory(proposal.getId(), actingUser.getId(), historyAction, proposal.getRemarks(), proposal.getStatus());
 
-        return toProposalResponse(proposal, proposalFileRepo.findByProposalId(proposal.getId()));
+        String stateName = statesRepository.findById(proposal.getStateId()).map(States::getName).orElse(null);
+        return toProposalResponse(proposal, proposalFileRepo.findByProposalId(proposal.getId()), stateName);
     }
 
     // Lets the state edit a proposal that a query was raised against (status=PENDING_AT_STATE),
-    // optionally updating quarter/category. All previously uploaded files for the proposal are
-    // discarded and replaced with whatever files are attached to this call - this is a full
-    // replace, not an append - then the proposal is resubmitted by moving it back to
-    // PENDING_AT_NHA_STATE_COORD, where the coord can accept it or raise another query.
+    // optionally updating quarter/category. Files are replaced per heading: only the headings
+    // (UC, Reconcile, FundAllocation, UnspendBalance, Others) the caller attaches new files for
+    // are wiped and replaced - headings not touched in this call keep their previously uploaded
+    // files. The proposal is then resubmitted by moving it back to PENDING_AT_NHA_STATE_COORD,
+    // where the coord can accept it or raise another query.
     @Transactional
-    public ProposalResponse editProposal(String requestId, String quarter, Integer categoryId,
+    public ProposalResponse editProposal(String requestId, String quarter, Integer tranche, Integer categoryId,
                                           BigDecimal amountRequested,
                                           List<MultipartFile> ucFiles,
                                           List<MultipartFile> reconcileFiles,
@@ -287,6 +328,12 @@ public class ProposalService {
                 throw new GrantException("quarter must be one of Q1, Q2, Q3, Q4");
             }
             proposal.setQuarter(normalizedQuarter);
+        }
+        if (tranche != null) {
+            if (tranche <= 0) {
+                throw new GrantException("tranche must be greater than 0");
+            }
+            proposal.setTranche(tranche);
         }
         if (categoryId != null) {
             proposal.setCategoryId(ProposalCategory.fromId(categoryId).getId());
@@ -322,29 +369,34 @@ public class ProposalService {
             }
         }
 
-        // Full replace: wipe every previously uploaded file for this proposal (disk + DB rows)
-        // before storing whatever was attached to this edit call.
-        fileStorageService.deleteRequestFolder(proposal.getRequestId());
-        proposalFileRepo.deleteByProposalId(proposal.getId());
-
         proposal.setStatus(ProposalStatus.PENDING_AT_NHA_STATE_COORD.getId());
         proposal = proposalRepo.save(proposal);
 
+        // Per-heading replace: only headings the caller actually attached new files for are
+        // touched - their previous files (disk + DB) are removed and replaced. Headings left
+        // out of this call keep whatever was uploaded for them earlier, rather than the whole
+        // proposal's files being wiped on every edit.
         List<ProposalFile> newFiles = new ArrayList<>();
         for (Map.Entry<UploadHeading, List<MultipartFile>> entry : filesByHeading.entrySet()) {
+            UploadHeading heading = entry.getKey();
             List<MultipartFile> files = entry.getValue();
-            if (files == null) {
+            boolean hasNewFiles = files != null && files.stream().anyMatch(f -> f != null && !f.isEmpty());
+            if (!hasNewFiles) {
                 continue;
             }
+
+            fileStorageService.deleteHeadingFolder(proposal.getRequestId(), heading);
+            proposalFileRepo.deleteByProposalIdAndHeading(proposal.getId(), heading.name());
+
             for (MultipartFile file : files) {
                 if (file == null || file.isEmpty()) {
                     continue;
                 }
                 FileStorageService.StoredFile stored =
-                        fileStorageService.store(proposal.getRequestId(), entry.getKey(), file);
+                        fileStorageService.store(proposal.getRequestId(), heading, file);
                 newFiles.add(ProposalFile.builder()
                         .proposalId(proposal.getId())
-                        .heading(entry.getKey().name())
+                        .heading(heading.name())
                         .originalFileName(stored.originalFileName())
                         .storedFileName(stored.storedFileName())
                         .filePath(stored.relativePath())
@@ -358,7 +410,8 @@ public class ProposalService {
         logHistory(proposal.getId(), actingUser.getId(), WorkflowAction.EDITED_RESUBMITTED, normalizedRemarks,
                 proposal.getStatus());
 
-        return toProposalResponse(proposal, proposalFileRepo.findByProposalId(proposal.getId()));
+        String stateName = statesRepository.findById(proposal.getStateId()).map(States::getName).orElse(null);
+        return toProposalResponse(proposal, proposalFileRepo.findByProposalId(proposal.getId()), stateName);
     }
 
     public ProposalFile getProposalFile(Integer fileId) {
@@ -410,7 +463,7 @@ public class ProposalService {
                 .build());
     }
 
-    private ProposalResponse toProposalResponse(Proposal p, List<ProposalFile> files) {
+    private ProposalResponse toProposalResponse(Proposal p, List<ProposalFile> files, String stateName) {
         Map<String, List<ProposalFileInfo>> filesByHeading = new LinkedHashMap<>();
         for (UploadHeading heading : UploadHeading.values()) {
             filesByHeading.put(heading.getJsonKey(), new ArrayList<>());
@@ -427,13 +480,16 @@ public class ProposalService {
         return ProposalResponse.builder()
                 .requestId(p.getRequestId())
                 .stateId(p.getStateId())
+                .stateName(stateName)
                 .financialYear(p.getFinancialYear())
                 .quarter(p.getQuarter())
+                .tranche(p.getTranche())
                 .categoryId(p.getCategoryId())
                 .amountRequested(p.getAmountRequested())
                 .statusId(status.getId())
                 .statusLabel(status.getLabel())
                 .remarks(p.getRemarks())
+                .fileId(p.getFileId())
                 .files(filesByHeading)
                 .build();
     }

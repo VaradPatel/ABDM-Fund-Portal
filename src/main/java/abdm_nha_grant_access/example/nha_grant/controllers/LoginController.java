@@ -92,7 +92,7 @@ public class LoginController {
 
             if (!PasswordEncoder.matches(decryptedPassword, user.getPassword())) {
 
-                return ResponseEntity.status(401).body(new Error("Invalid email or password! ", "Invalid email or password!" + decryptedPassword));
+                return ResponseEntity.status(401).body(new Error("Invalid email or password! ", "Invalid email or password!" ));
 
             }
 

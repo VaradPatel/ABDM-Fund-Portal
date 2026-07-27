@@ -6,6 +6,7 @@ import abdm_nha_grant_access.example.nha_grant.dto.StateFundBreakupSummary;
 import abdm_nha_grant_access.example.nha_grant.dto.SuccessResponse;
 import abdm_nha_grant_access.example.nha_grant.entity.FundBreakupReportFile;
 import abdm_nha_grant_access.example.nha_grant.service.FundBreakupReportService;
+import abdm_nha_grant_access.example.nha_grant.service.StateFundBreakupService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -26,6 +27,9 @@ public class FundBreakupReportController {
 
     @Autowired
     private FundBreakupReportService fundBreakupReportService;
+
+    @Autowired
+    private StateFundBreakupService stateFundBreakupService;
 
     @PostMapping("/upload")
     public ResponseEntity<?> uploadReport(
@@ -70,16 +74,16 @@ public class FundBreakupReportController {
         }
     }
 
+    // Sourced from state_fund_breakup (the live, directly-editable feature - see
+    // StateFundBreakupService) rather than the excel-upload-based fund_breakup_report table.
     @GetMapping("/summary")
     public ResponseEntity<?> getSummary(
             @RequestParam("states") List<Integer> states,
             @RequestParam("startDate") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
-            @RequestParam(value = "endDate", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
-            @RequestParam(value = "financialYear", required = false) String financialYear,
-            @RequestParam(value = "quarter", required = false) String quarter) {
+            @RequestParam(value = "endDate", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate) {
         try {
-            List<StateFundBreakupSummary> summary = fundBreakupReportService
-                    .getSummary(states, startDate, endDate, financialYear, quarter);
+            List<StateFundBreakupSummary> summary = stateFundBreakupService
+                    .getSummary(states, startDate, endDate);
             return ResponseEntity.ok(summary);
         } catch (GrantException e) {
             return ResponseEntity.badRequest().body(new Error("Validation failed", e.getMessage()));
@@ -89,15 +93,14 @@ public class FundBreakupReportController {
         }
     }
 
+    // Sourced from state_fund_breakup - see getSummary above.
     @GetMapping("/latest-two-days")
     public ResponseEntity<?> getLatestTwoDays(
             @RequestParam("states") List<Integer> states,
-            @RequestParam(value = "sumStates", required = false, defaultValue = "false") boolean sumStates,
-            @RequestParam(value = "financialYear", required = false) String financialYear,
-            @RequestParam(value = "quarter", required = false) String quarter) {
+            @RequestParam(value = "sumStates", required = false, defaultValue = "false") boolean sumStates) {
         try {
-            List<StateFundBreakupSummary> summary = fundBreakupReportService
-                    .getLatestTwoDaysSummary(states, sumStates, financialYear, quarter);
+            List<StateFundBreakupSummary> summary = stateFundBreakupService
+                    .getLatestTwoDaysSummary(states, sumStates);
             return ResponseEntity.ok(summary);
         } catch (GrantException e) {
             return ResponseEntity.badRequest().body(new Error("Validation failed", e.getMessage()));

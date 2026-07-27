@@ -4,6 +4,7 @@ import abdm_nha_grant_access.example.nha_grant.Exception.GrantException;
 import abdm_nha_grant_access.example.nha_grant.dto.Error;
 import abdm_nha_grant_access.example.nha_grant.dto.ProposalActionRequest;
 import abdm_nha_grant_access.example.nha_grant.dto.ProposalResponse;
+import abdm_nha_grant_access.example.nha_grant.dto.ProposalSummaryResponse;
 import abdm_nha_grant_access.example.nha_grant.dto.ProposalUploadResponse;
 import abdm_nha_grant_access.example.nha_grant.dto.WorkflowHistoryEntry;
 import abdm_nha_grant_access.example.nha_grant.entity.ProposalFile;
@@ -39,7 +40,8 @@ public class ProposalController {
     public ResponseEntity<?> uploadProposal(
             @RequestParam("state_id") Integer stateId,
             @RequestParam("financial_year") String financialYear,
-            @RequestParam("quarter") String quarter,
+            @RequestParam(value = "quarter", required = false) String quarter,
+            @RequestParam("tranche") Integer tranche,
             @RequestParam("category_id") Integer categoryId,
             @RequestParam("amount_requested") BigDecimal amountRequested,
             @RequestParam(value = "ucFiles", required = false) List<MultipartFile> ucFiles,
@@ -51,7 +53,7 @@ public class ProposalController {
         try {
             String requesterEmail = SecurityContextHolder.getContext().getAuthentication().getName();
             ProposalUploadResponse result = proposalService.submitProposal(
-                    stateId, financialYear, quarter, categoryId, amountRequested,
+                    stateId, financialYear, quarter, tranche, categoryId, amountRequested,
                     ucFiles, reconcileFiles, fundAllocationFiles, unspendBalanceFiles, othersFiles,
                     remarks, requesterEmail);
             return ResponseEntity.ok(result);
@@ -71,9 +73,9 @@ public class ProposalController {
             @RequestParam(value = "category_id", required = false) Integer categoryId,
             @RequestParam(value = "status", required = false) Integer status) {
         try {
-            List<ProposalResponse> proposals =
+            ProposalSummaryResponse summary =
                     proposalService.searchProposals(stateId, financialYear, quarter, categoryId, status);
-            return ResponseEntity.ok(proposals);
+            return ResponseEntity.ok(summary);
         } catch (GrantException e) {
             return ResponseEntity.badRequest().body(new Error("Validation failed", e.getMessage()));
         } catch (Exception e) {
@@ -82,14 +84,16 @@ public class ProposalController {
         }
     }
 
-    // NHA State Coord's response to a proposal pending their review: ACCEPT it, or
-    // RAISE_QUERY (with remarks) to bounce it back to the state bucket for editing.
+    // NHA State Coord's response to a proposal: ACCEPT it, RAISE_QUERY (with remarks) to
+    // bounce it back to the state bucket for editing, or - once accepted - MOVE_TO_FILE
+    // (with fileId) to record the external file reference it was filed under.
     @PostMapping("/action")
     public ResponseEntity<?> actionOnProposal(@Valid @RequestBody ProposalActionRequest request) {
         try {
             String actingUserEmail = SecurityContextHolder.getContext().getAuthentication().getName();
             ProposalResponse result = proposalService.actionOnProposal(
-                    request.getRequestId(), request.getAction(), request.getRemarks(), actingUserEmail);
+                    request.getRequestId(), request.getAction(), request.getRemarks(), request.getFileId(),
+                    actingUserEmail);
             return ResponseEntity.ok(result);
         } catch (GrantException e) {
             return ResponseEntity.badRequest().body(new Error("Action failed", e.getMessage()));
@@ -107,6 +111,7 @@ public class ProposalController {
     public ResponseEntity<?> editProposal(
             @RequestParam("request_id") String requestId,
             @RequestParam(value = "quarter", required = false) String quarter,
+            @RequestParam(value = "tranche", required = false) Integer tranche,
             @RequestParam(value = "category_id", required = false) Integer categoryId,
             @RequestParam(value = "amount_requested", required = false) BigDecimal amountRequested,
             @RequestParam(value = "ucFiles", required = false) List<MultipartFile> ucFiles,
@@ -117,8 +122,8 @@ public class ProposalController {
             @RequestParam(value = "remarks", required = false) String remarks) {
         try {
             String actingUserEmail = SecurityContextHolder.getContext().getAuthentication().getName();
-            ProposalResponse result = proposalService.editProposal(requestId, quarter, categoryId, amountRequested,
-                    ucFiles, reconcileFiles, fundAllocationFiles, unspendBalanceFiles, othersFiles,
+            ProposalResponse result = proposalService.editProposal(requestId, quarter, tranche, categoryId,
+                    amountRequested, ucFiles, reconcileFiles, fundAllocationFiles, unspendBalanceFiles, othersFiles,
                     remarks, actingUserEmail);
             return ResponseEntity.ok(result);
         } catch (GrantException e) {

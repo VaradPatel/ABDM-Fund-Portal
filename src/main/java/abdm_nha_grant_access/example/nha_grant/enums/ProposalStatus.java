@@ -6,7 +6,8 @@ public enum ProposalStatus {
     PENDING_AT_STATE(1, "Pending at state due to query raised"),
     PENDING_AT_NHA_STATE_COORD(2, "Pending at NHA State Coord"),
     ACCEPTED_BY_NHA_STATE_COORD(3, "Accepted by NHA State Coord"),
-    REJECTED_BY_NHA_STATE_COORD(4, "Rejected by NHA State Coord");
+    REJECTED_BY_NHA_STATE_COORD(4, "Rejected by NHA State Coord"),
+    MOVED_TO_FILE(5, "Moved to File");
 
     private final int id;
     private final String label;
@@ -34,6 +35,7 @@ public enum ProposalStatus {
             }
         }
         throw new GrantException("status must be one of 1 (Pending at state due to query raised), "
-                + "2 (Pending at NHA State Coord), 3 (Accepted by NHA State Coord), 4 (Rejected by NHA State Coord)");
+                + "2 (Pending at NHA State Coord), 3 (Accepted by NHA State Coord), 4 (Rejected by NHA State Coord), "
+                + "5 (Moved to File)");
     }
 }

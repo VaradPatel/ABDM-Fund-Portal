@@ -4,7 +4,8 @@ public enum WorkflowAction {
     SUBMITTED("Proposal submitted"),
     ACCEPTED("Accepted by NHA State Coord"),
     QUERY_RAISED("Query raised by NHA State Coord"),
-    EDITED_RESUBMITTED("Edited and resubmitted by state");
+    EDITED_RESUBMITTED("Edited and resubmitted by state"),
+    MOVED_TO_FILE("Moved to file");
 
     private final String label;
 

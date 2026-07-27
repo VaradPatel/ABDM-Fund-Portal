@@ -12,4 +12,6 @@ public interface IProposalFileRepo extends JpaRepository<ProposalFile, Integer> 
     List<ProposalFile> findByProposalIdIn(List<Integer> proposalIds);
 
     void deleteByProposalId(Integer proposalId);
+
+    void deleteByProposalIdAndHeading(Integer proposalId, String heading);
 }

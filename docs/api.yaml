@@ -20,6 +20,8 @@ tags:
   - name: PFMS Expenditure Report
   - name: Fund Breakup Report
   - name: Proposal
+  - name: Expenditure
+  - name: State Fund Breakup
 
 security:
   - bearerAuth: []
@@ -874,11 +876,13 @@ paths:
       tags: [Fund Breakup Report]
       summary: Get day-by-day fund breakup data for a date range, per state
       description: >
-        Returns one entry per requested state, each containing a `data` array
-        with one snapshot per calendar day between `startDate` and `endDate`
-        (inclusive). If a state has no uploaded report for a given day, that
-        day's snapshot still appears with `reportDate` set and the amount
-        fields as `null`.
+        Sourced from state_fund_breakup (the live, directly-editable feature —
+        see State Fund Breakup below), not the excel-upload-based
+        fund_breakup_report table. Returns one entry per requested state, each
+        containing a `data` array with one snapshot per calendar day between
+        `startDate` and `endDate` (inclusive), using that day's latest update.
+        If a state had no update on a given day, that day's snapshot still
+        appears with `reportDate` set and the amount fields as `null`.
       parameters:
         - name: states
           in: query
@@ -909,19 +913,6 @@ paths:
             type: string
             format: date
           example: "2025-01-05"
-        - name: financialYear
-          in: query
-          required: false
-          description: Optional filter — only include reports matching this financial year, e.g. "2025-26".
-          schema:
-            type: string
-        - name: quarter
-          in: query
-          required: false
-          description: Optional filter — only include reports matching this quarter (Q1-Q4).
-          schema:
-            type: string
-            enum: [Q1, Q2, Q3, Q4]
       responses:
         "200":
           description: Per-state, per-day fund breakup data
@@ -977,14 +968,17 @@ paths:
   /fund-breakup/latest-two-days:
     get:
       tags: [Fund Breakup Report]
-      summary: Get the most recent 2 report dates, per state or summed across states
+      summary: Get the most recent 2 update dates, per state or summed across states
       description: >
-        Finds the 2 most recent distinct report dates present in the DB for
-        the requested states, then returns a `data` array with one snapshot
-        per date (most recent last).
+        Sourced from state_fund_breakup (the live, directly-editable feature —
+        see State Fund Breakup below), not the excel-upload-based
+        fund_breakup_report table. Finds the 2 most recent distinct calendar
+        days with at least one update for the requested states, then returns
+        a `data` array with one snapshot per day (most recent last), using
+        each day's latest update.
         When `sumStates=true`, returns a single entry (`stateId: null`,
         `stateName: "ALL"`) whose `data` values are the sum of all amount
-        fields across all requested states for each of the 2 dates. When
+        fields across all requested states for each of the 2 days. When
         `sumStates=false` (default), returns one entry per state instead.
       parameters:
         - name: states
@@ -1002,23 +996,10 @@ paths:
         - name: sumStates
           in: query
           required: false
-          description: If true, sum the amounts across all requested states for each of the 2 dates instead of returning per-state breakdowns.
+          description: If true, sum the amounts across all requested states for each of the 2 days instead of returning per-state breakdowns.
           schema:
             type: boolean
             default: false
-        - name: financialYear
-          in: query
-          required: false
-          description: Optional filter — only include reports matching this financial year.
-          schema:
-            type: string
-        - name: quarter
-          in: query
-          required: false
-          description: Optional filter — only include reports matching this quarter (Q1-Q4).
-          schema:
-            type: string
-            enum: [Q1, Q2, Q3, Q4]
       responses:
         "200":
           description: >
@@ -1115,7 +1096,7 @@ paths:
   /proposal/upload:
     post:
       tags: [Proposal]
-      summary: Submit a state's proposal documents for a financial year/quarter/category
+      summary: Submit a state's proposal documents for a financial year/tranche/category
       description: >
         Requires a Bearer token — the submitting user's email is taken from
         the token, not from the request body. Each file field accepts
@@ -1130,7 +1111,7 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              required: [state_id, financial_year, quarter, category_id, amount_requested]
+              required: [state_id, financial_year, tranche, category_id, amount_requested]
               properties:
                 state_id:
                   type: integer
@@ -1140,6 +1121,10 @@ paths:
                 quarter:
                   type: string
                   enum: [Q1, Q2, Q3, Q4]
+                  description: Optional.
+                tranche:
+                  type: integer
+                  description: Mandatory. Tranche number for this submission. Must be greater than 0.
                 category_id:
                   type: integer
                 amount_requested:
@@ -1236,20 +1221,18 @@ paths:
           required: false
           schema:
             type: integer
-            enum: [1, 2, 3, 4]
+            enum: [1, 2, 3, 4, 5]
           description: >
             1=Pending at state due to query raised, 2=Pending at NHA State
             Coord, 3=Accepted by NHA State Coord, 4=Rejected by NHA State
-            Coord.
+            Coord, 5=Moved to File.
       responses:
         "200":
-          description: Matching proposals
+          description: Matching proposals, with the sum of amount_requested across them
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/ProposalResponse"
+                $ref: "#/components/schemas/ProposalSummaryResponse"
         "400":
           description: Validation failed
           content:
@@ -1297,13 +1280,17 @@ paths:
   /proposal/action:
     post:
       tags: [Proposal]
-      summary: NHA State Coord accepts a proposal or raises a query
+      summary: NHA State Coord accepts a proposal, raises a query, or moves it to file
       description: >
-        Only valid while the proposal's status is 2 (Pending at NHA State
-        Coord). ACCEPT moves it to status 3 and clears remarks. RAISE_QUERY
-        requires remarks and moves it to status 1 (Pending at state), where
-        the state can then call /proposal/edit to address it and resubmit.
-        The acting user's identity is taken from the Bearer token.
+        ACCEPT and RAISE_QUERY are only valid while the proposal's status is 2
+        (Pending at NHA State Coord). ACCEPT moves it to status 3 and clears
+        remarks. RAISE_QUERY requires remarks and moves it to status 1
+        (Pending at state), where the state can then call /proposal/edit to
+        address it and resubmit. MOVE_TO_FILE is only valid once the proposal
+        is already status 3 (Accepted by NHA State Coord); it requires
+        file_id (the external file reference the proposal is filed under)
+        and moves it to status 5 (Moved to File). The acting user's identity
+        is taken from the Bearer token.
       requestBody:
         required: true
         content:
@@ -1320,7 +1307,8 @@ paths:
         "400":
           description: >
             Validation failed (e.g. proposal not found, wrong status for this
-            action, missing remarks for RAISE_QUERY)
+            action, missing remarks for RAISE_QUERY, missing fileId for
+            MOVE_TO_FILE)
           content:
             application/json:
               schema:
@@ -1338,13 +1326,14 @@ paths:
       summary: State edits and resubmits a proposal a query was raised against
       description: >
         Only valid while the proposal's status is 1 (Pending at state due to
-        query raised). quarter, category_id, amount_requested and remarks are
-        all optional and only touch what's provided. This is a full file
-        replace, not an append: every previously uploaded file for the
-        proposal is deleted (disk + DB) and only the files attached to this
-        call are kept. On success the proposal moves back to status 2
-        (Pending at NHA State Coord). The acting user's identity is taken
-        from the Bearer token.
+        query raised). quarter, tranche, category_id, amount_requested and
+        remarks are all optional and only touch what's provided. Files are replaced per
+        heading (ucFiles, reconcileFiles, fundAllocationFiles,
+        unspendBalanceFiles, othersFiles): only the headings you attach new
+        files for are deleted (disk + DB) and replaced - headings you don't
+        attach anything for keep whatever was uploaded for them earlier. On
+        success the proposal moves back to status 2 (Pending at NHA State
+        Coord). The acting user's identity is taken from the Bearer token.
       requestBody:
         required: true
         content:
@@ -1358,6 +1347,9 @@ paths:
                 quarter:
                   type: string
                   enum: [Q1, Q2, Q3, Q4]
+                tranche:
+                  type: integer
+                  description: Optional. If provided, must be greater than 0.
                 category_id:
                   type: integer
                 amount_requested:
@@ -1441,6 +1433,479 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  # ---------------------------------------------------------------------
+  # Expenditure (ExpenditureController) — state/category expenditure records
+  # with an optional proof document stored inline as bytes
+  # ---------------------------------------------------------------------
+  /expenditure:
+    post:
+      tags: [Expenditure]
+      summary: "State Nodal Officer: log additional expenditure (a change/delta) for a state+category"
+      description: >
+        amount_expenditure here is the *change* being added to the current
+        running total for this state+category (not the resulting total) -
+        must be greater than 0. The new row's stored amount_expenditure is
+        the previous running total plus this change; change_amount stores
+        the change itself. See POST /expenditure/set-total for the State
+        Coord flow, which takes the exact resulting total instead and can
+        produce a negative change. proofDocument is optional; if attached,
+        allowed extensions are pdf, xls, xlsx, doc, docx, and the file is
+        stored inline in the database (not on disk).
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [state_id, category_id, amount_expenditure]
+              properties:
+                state_id:
+                  type: integer
+                category_id:
+                  type: integer
+                  enum: [1, 2, 3]
+                  description: 1=HR, 2=IEC-CB, 3=Admin
+                amount_expenditure:
+                  type: number
+                  format: decimal
+                  description: Mandatory. The change/delta to add - must be greater than 0.
+                proofDocument:
+                  type: string
+                  format: binary
+                  description: Optional supporting document.
+      responses:
+        "200":
+          description: Expenditure change recorded successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenditureResponse"
+        "400":
+          description: >
+            Validation failed (e.g. state_id/category_id does not exist,
+            amount_expenditure not greater than 0, disallowed file type)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    get:
+      tags: [Expenditure]
+      summary: Search expenditure records
+      description: >
+        All filters are optional; omitting both returns every expenditure
+        record. Results are ordered state-wise (by state name) in descending
+        order, with the most recently created record first within each state.
+      parameters:
+        - name: state_id
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Pass 0 (or omit) to include all states.
+        - name: category_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            enum: [1, 2, 3]
+      responses:
+        "200":
+          description: Matching expenditure records
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ExpenditureResponse"
+        "400":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /expenditure/set-total:
+    post:
+      tags: [Expenditure]
+      summary: "State Coord: set the exact expenditure total for a state+category"
+      description: >
+        amount_expenditure here is the exact resulting total for this
+        state+category (not a delta) - must not be negative. The change vs.
+        the current running total is computed and stored in change_amount,
+        and can be negative (e.g. correcting a Nodal Officer's over-reported
+        expenditure). proofDocument is optional; if attached, allowed
+        extensions are pdf, xls, xlsx, doc, docx, and the file is stored
+        inline in the database (not on disk).
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [state_id, category_id, amount_expenditure]
+              properties:
+                state_id:
+                  type: integer
+                category_id:
+                  type: integer
+                  enum: [1, 2, 3]
+                  description: 1=HR, 2=IEC-CB, 3=Admin
+                amount_expenditure:
+                  type: number
+                  format: decimal
+                  description: Mandatory. The exact resulting total - must not be negative.
+                proofDocument:
+                  type: string
+                  format: binary
+                  description: Optional supporting document.
+      responses:
+        "200":
+          description: Expenditure total recorded successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenditureResponse"
+        "400":
+          description: >
+            Validation failed (e.g. state_id/category_id does not exist,
+            amount_expenditure negative, disallowed file type)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /expenditure/{id}:
+    get:
+      tags: [Expenditure]
+      summary: Get a single expenditure record
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: The expenditure record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenditureResponse"
+        "400":
+          description: Expenditure not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    put:
+      tags: [Expenditure]
+      summary: Update an expenditure record
+      description: >
+        All fields are optional and only touch what's provided. Attaching
+        proofDocument replaces any previously stored proof document.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                state_id:
+                  type: integer
+                category_id:
+                  type: integer
+                  enum: [1, 2, 3]
+                amount_expenditure:
+                  type: number
+                  format: decimal
+                proofDocument:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          description: Updated expenditure record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenditureResponse"
+        "400":
+          description: Validation failed (e.g. expenditure not found, invalid state/category, disallowed file type)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    delete:
+      tags: [Expenditure]
+      summary: Delete an expenditure record
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Expenditure deleted successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "400":
+          description: Expenditure not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /expenditure/{id}/proof-document:
+    get:
+      tags: [Expenditure]
+      summary: Download the proof document attached to an expenditure record
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: File contents, streamed with a Content-Disposition attachment header
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Expenditure not found, or no proof document was uploaded for it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  # ---------------------------------------------------------------------
+  # State Fund Breakup (StateFundBreakupController) — live, directly-editable
+  # per-state HR / IEC-CB / Admin fund figures. Replaces the "upload a Fund
+  # Breakups excel" workflow (see /fund-breakup/upload above) for keeping
+  # these figures current going forward.
+  # ---------------------------------------------------------------------
+  /state-fund-breakup:
+    get:
+      tags: [State Fund Breakup]
+      summary: Get the live fund breakup (HR / IEC-CB / Admin) for one or more states
+      description: >
+        state_id may be repeated to request multiple states (e.g.
+        `?state_id=1&state_id=2`). Omitting it, or including 0, returns every
+        state. A state that has never been edited is still included, with all
+        12 fields defaulting to 0. Each update is stored as a new history row
+        rather than overwriting the previous one, so this always returns the
+        latest row per state (by created_at). Each of the 6 editable fields
+        also has a matching `*Change` field showing the delta that the
+        latest row applied (0 if that row didn't touch it).
+      parameters:
+        - name: state_id
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              type: integer
+          style: form
+          explode: true
+          description: Repeatable. Pass 0 (or omit) to include all states.
+      responses:
+        "200":
+          description: Fund breakup for the matching states
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StateFundBreakupResponse"
+        "400":
+          description: Validation failed (e.g. a requested state_id does not exist)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    post:
+      tags: [State Fund Breakup]
+      summary: "State Nodal Officer: log expenditure changes for one or more states in a single call"
+      description: >
+        Each entry in `updates` is a partial update for one state - only
+        `hrExpenditure` / `iecCbExpenditure` / `adminExpenditure` may be sent
+        here (the *Released fields are rejected - use POST /edit instead),
+        and each one supplied is a *change/delta* to add to the state's
+        current running total, so it must not be negative (0 is allowed -
+        e.g. reporting no additional expenditure this round). The resulting
+        absolute value and the change itself (in the matching `*Change`
+        field) are both saved as a new history row (the previous row for
+        that state is left untouched); balances and totals are recalculated
+        from the new absolute values. A state with no prior record is
+        created on first update, treating its prior total as 0. The whole
+        batch is applied in a single transaction - if any entry is invalid,
+        nothing is saved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StateFundBreakupBulkUpdateRequest"
+      responses:
+        "200":
+          description: Recalculated fund breakup for every state included in the update
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StateFundBreakupResponse"
+        "400":
+          description: >
+            Validation failed (e.g. missing state_id, state_id does not
+            exist, a *Released field was sent, a change is negative)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /state-fund-breakup/edit:
+    post:
+      tags: [State Fund Breakup]
+      summary: "State Coord: set the exact fund breakup values for one or more states in a single call"
+      description: >
+        Each entry in `updates` is a partial update for one state - any of
+        the 6 editable fields (`hrReleased`, `hrExpenditure`, `iecCbReleased`,
+        `iecCbExpenditure`, `adminReleased`, `adminExpenditure`) may be sent,
+        and each one supplied is the exact new absolute value (not a delta) -
+        must not be negative. The change vs. the state's current running
+        total is computed per field and saved in the matching `*Change`
+        field, and can be negative (e.g. correcting a Nodal Officer's
+        over-reported expenditure). Balances and totals are recalculated
+        from the new absolute values, and the result is saved as a new
+        history row (the previous row for that state is left untouched). A
+        state with no prior record is created on first update, treating its
+        prior values as 0. The whole batch is applied in a single
+        transaction - if any entry is invalid, nothing is saved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StateFundBreakupBulkUpdateRequest"
+      responses:
+        "200":
+          description: Recalculated fund breakup for every state included in the update
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StateFundBreakupResponse"
+        "400":
+          description: >
+            Validation failed (e.g. missing state_id, state_id does not
+            exist, a value is negative)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /state-fund-breakup/download:
+    get:
+      tags: [State Fund Breakup]
+      summary: Download an .xlsx snapshot of every state's latest fund breakup
+      description: >
+        Generates a fresh .xlsx (not stored) in the same "Main" sheet layout
+        as the original "ABDM Fund Breakups sample.xlsx" upload format (see
+        /fund-breakup/upload) - one row per state, populated from each
+        state's latest state_fund_breakup row (0 for a state never edited).
+        "Name of Institution" is left blank, since that value was only ever
+        parsed from uploaded excels and was never persisted anywhere.
+      responses:
+        "200":
+          description: The generated .xlsx file
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
         "500":
           description: Unexpected server error
           content:
@@ -1742,6 +2207,18 @@ components:
         message:
           type: string
 
+    ProposalSummaryResponse:
+      type: object
+      properties:
+        totalAmountRequested:
+          type: number
+          format: decimal
+          description: Sum of amountRequested across every proposal in the proposals array below.
+        proposals:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProposalResponse"
+
     ProposalResponse:
       type: object
       properties:
@@ -1749,10 +2226,15 @@ components:
           type: string
         stateId:
           type: integer
+        stateName:
+          type: string
         financialYear:
           type: string
         quarter:
           type: string
+          nullable: true
+        tranche:
+          type: integer
         categoryId:
           type: integer
         amountRequested:
@@ -1768,6 +2250,12 @@ components:
           description: >
             The latest note on the proposal - either the coord's query
             (while status=1) or the state's reply. Null once accepted.
+        fileId:
+          type: string
+          nullable: true
+          description: >
+            The external file reference the proposal was filed under, set by
+            the MOVE_TO_FILE action (status=5). Null until then.
         files:
           type: object
           description: >
@@ -1797,10 +2285,13 @@ components:
           type: string
         action:
           type: string
-          enum: [ACCEPT, RAISE_QUERY]
+          enum: [ACCEPT, RAISE_QUERY, MOVE_TO_FILE]
         remarks:
           type: string
           description: Required when action is RAISE_QUERY.
+        fileId:
+          type: string
+          description: Required when action is MOVE_TO_FILE.
 
     WorkflowHistoryEntry:
       type: object
@@ -1824,3 +2315,168 @@ components:
         createdAt:
           type: string
           format: date-time
+
+    ExpenditureResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+        stateId:
+          type: integer
+        stateName:
+          type: string
+        categoryId:
+          type: integer
+          enum: [1, 2, 3]
+        categoryLabel:
+          type: string
+          description: "HR, IEC-CB or Admin."
+        amountExpenditure:
+          type: number
+          format: decimal
+          description: Running cumulative total for this state+category as of this row.
+        changeAmount:
+          type: number
+          format: decimal
+          description: >
+            The delta this row applied to reach amountExpenditure. Positive
+            for a Nodal Officer addition (POST /expenditure); can be negative
+            for a Coord correction (POST /expenditure/set-total).
+        proofDocumentName:
+          type: string
+          nullable: true
+        hasProofDocument:
+          type: boolean
+        proofDocumentUrl:
+          type: string
+          nullable: true
+          description: Null until a proof document has been uploaded.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    StateFundBreakupResponse:
+      type: object
+      description: >
+        For one state: 3 grand totals, plus, for each of HR / IEC-CB / Admin,
+        released / releasedChange / expenditure / expenditureChange /
+        balance.
+      properties:
+        stateId:
+          type: integer
+        stateName:
+          type: string
+        totalReleased:
+          type: number
+          format: decimal
+          description: hrReleased + iecCbReleased + adminReleased.
+        totalExpenditure:
+          type: number
+          format: decimal
+          description: hrExpenditure + iecCbExpenditure + adminExpenditure.
+        totalBalance:
+          type: number
+          format: decimal
+          description: totalReleased - totalExpenditure.
+        hrReleased:
+          type: number
+          format: decimal
+        hrReleasedChange:
+          type: number
+          format: decimal
+          description: Delta applied to hrReleased by the latest row (0 if it didn't touch it). Set via POST /edit.
+        hrExpenditure:
+          type: number
+          format: decimal
+        hrExpenditureChange:
+          type: number
+          format: decimal
+          description: >
+            Delta applied to hrExpenditure by the latest row (0 if it didn't
+            touch it). Set via POST (Nodal Officer, supplies the change
+            directly) or POST /edit (Coord, computed automatically).
+        hrBalance:
+          type: number
+          format: decimal
+          description: hrReleased - hrExpenditure.
+        iecCbReleased:
+          type: number
+          format: decimal
+        iecCbReleasedChange:
+          type: number
+          format: decimal
+        iecCbExpenditure:
+          type: number
+          format: decimal
+        iecCbExpenditureChange:
+          type: number
+          format: decimal
+        iecCbBalance:
+          type: number
+          format: decimal
+          description: iecCbReleased - iecCbExpenditure.
+        adminReleased:
+          type: number
+          format: decimal
+        adminReleasedChange:
+          type: number
+          format: decimal
+        adminExpenditure:
+          type: number
+          format: decimal
+        adminExpenditureChange:
+          type: number
+          format: decimal
+        adminBalance:
+          type: number
+          format: decimal
+          description: adminReleased - adminExpenditure.
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Null if this state has never been edited (all fields are the 0 default).
+
+    StateFundBreakupBulkUpdateRequest:
+      type: object
+      required: [updates]
+      properties:
+        updates:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/StateFundBreakupUpdateItem"
+
+    StateFundBreakupUpdateItem:
+      type: object
+      required: [stateId]
+      properties:
+        stateId:
+          type: integer
+        hrReleased:
+          type: number
+          format: decimal
+          description: Optional. Must not be negative.
+        hrExpenditure:
+          type: number
+          format: decimal
+          description: Optional. Must not be negative.
+        iecCbReleased:
+          type: number
+          format: decimal
+          description: Optional. Must not be negative.
+        iecCbExpenditure:
+          type: number
+          format: decimal
+          description: Optional. Must not be negative.
+        adminReleased:
+          type: number
+          format: decimal
+          description: Optional. Must not be negative.
+        adminExpenditure:
+          type: number
+          format: decimal
+          description: Optional. Must not be negative.

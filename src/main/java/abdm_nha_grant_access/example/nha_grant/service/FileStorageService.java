@@ -91,6 +91,28 @@ public class FileStorageService {
         }
     }
 
+    // Per-heading replace used by proposal edit: removes only the files under one heading's
+    // folder (disk), so headings the caller didn't attach new files for in this edit call are
+    // left untouched instead of being wiped along with everything else.
+    public void deleteHeadingFolder(String requestId, UploadHeading heading) {
+        Path headingDir = Paths.get(uploadDir, requestId, heading.getFolderName());
+        if (!Files.exists(headingDir)) {
+            return;
+        }
+        try (var walk = Files.walk(headingDir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.delete(p);
+                } catch (IOException e) {
+                    log.error("Failed to clean up {} while replacing heading files for a proposal edit: {}",
+                            p, e.toString());
+                }
+            });
+        } catch (IOException e) {
+            log.error("Failed to walk {} for heading cleanup: {}", headingDir, e.toString());
+        }
+    }
+
     // Path-traversal defense: take only the last path segment (strips any directory
     // components an attacker embeds in the multipart filename, whether relative "../"
     // or absolute "/etc/passwd"-style), then reject anything that still isn't a plain name.

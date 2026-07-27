@@ -30,8 +30,13 @@ public class Proposal {
     @Column(name = "financial_year", nullable = false)
     private String financialYear;
 
-    @Column(name = "quarter", nullable = false)
+    // Optional as of the tranche field's introduction - tranche is now the mandatory
+    // submission-period identifier.
+    @Column(name = "quarter")
     private String quarter;
+
+    @Column(name = "tranche", nullable = false)
+    private Integer tranche;
 
     @Column(name = "category_id", nullable = false)
     private Integer categoryId;
@@ -49,6 +54,9 @@ public class Proposal {
     // Set when the NHA State Coord raises a query (status=PENDING_AT_STATE); cleared on accept.
     @Column(name = "remarks")
     private String remarks;
+
+    @Column(name= "file_id")
+    private String fileId;
 
     @Column(name = "created_at", columnDefinition = "timestamp default CURRENT_TIMESTAMP")
     private LocalDateTime createdAt;

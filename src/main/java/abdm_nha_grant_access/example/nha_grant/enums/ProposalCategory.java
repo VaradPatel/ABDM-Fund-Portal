@@ -17,6 +17,14 @@ public enum ProposalCategory {
         return id;
     }
 
+    public String getLabel() {
+        return switch (this) {
+            case HR -> "HR";
+            case IEC_CB -> "IEC-CB";
+            case ADMIN -> "Admin";
+        };
+    }
+
     public static ProposalCategory fromId(Integer id) {
         if (id == null) {
             throw new GrantException("category_id is required");

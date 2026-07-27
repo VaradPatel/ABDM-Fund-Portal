@@ -16,12 +16,15 @@ import java.util.Map;
 public class ProposalResponse {
     private String requestId;
     private Integer stateId;
+    private String stateName;
     private String financialYear;
     private String quarter;
+    private Integer tranche;
     private Integer categoryId;
     private BigDecimal amountRequested;
     private Integer statusId;
     private String statusLabel;
     private String remarks;
+    private String fileId;
     private Map<String, List<ProposalFileInfo>> files;
 }

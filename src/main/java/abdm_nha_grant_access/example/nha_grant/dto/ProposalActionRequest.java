@@ -19,4 +19,8 @@ public class ProposalActionRequest {
     private String action;
 
     private String remarks;
+
+    // Required when action is MOVE_TO_FILE - the external file reference (e.g. physical/e-file
+    // number) the proposal is being filed under.
+    private String fileId;
 }
