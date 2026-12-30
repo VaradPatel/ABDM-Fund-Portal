@@ -59,3 +59,17 @@ ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS admin_expenditure_change
 -- Speeds up "latest row per state" lookups (ORDER BY state_id, created_at DESC).
 CREATE INDEX IF NOT EXISTS idx_state_fund_breakup_state_id_created_at
     ON state_fund_breakup (state_id, created_at DESC);
+
+-- Optional per-sub-division expenditure proof documents, attached when a state records
+-- expenditure via POST /state-fund-breakup/record. Stored inline as bytes rather than on
+-- disk - mirrors the expenditures.proof_document_* convention. Safe to re-run against a
+-- table created before these columns existed.
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS hr_proof_document_name VARCHAR(255);
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS hr_proof_document_content_type VARCHAR(128);
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS hr_proof_document_data BYTEA;
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS iec_cb_proof_document_name VARCHAR(255);
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS iec_cb_proof_document_content_type VARCHAR(128);
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS iec_cb_proof_document_data BYTEA;
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS admin_proof_document_name VARCHAR(255);
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS admin_proof_document_content_type VARCHAR(128);
+ALTER TABLE state_fund_breakup ADD COLUMN IF NOT EXISTS admin_proof_document_data BYTEA;

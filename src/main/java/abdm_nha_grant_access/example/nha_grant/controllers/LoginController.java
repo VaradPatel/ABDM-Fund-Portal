@@ -232,7 +232,7 @@ public class LoginController {
 
     }
     @PostMapping("/user-activate/{userId}/{status}")
-
+    @PreAuthorize("@accessGuard.isAdmin()")
 
     public ResponseEntity<?> UserActivation(@PathVariable("userId") Integer userId , @PathVariable("status") Integer status)
     {
@@ -289,6 +289,7 @@ public class LoginController {
 
 
     @PostMapping("/user-approval")
+    @PreAuthorize("@accessGuard.isAdmin()")
 
 
     public ResponseEntity<?> approveUser(@Valid @RequestBody UserApprovalRequest request) {

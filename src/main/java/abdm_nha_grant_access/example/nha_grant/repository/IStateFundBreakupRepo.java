@@ -49,4 +49,22 @@ public interface IStateFundBreakupRepo extends JpaRepository<StateFundBreakup, I
             nativeQuery = true)
     List<StateFundBreakup> findLatestPerDayByStateIdInAndDateIn(@Param("stateIds") List<Integer> stateIds,
                                                                  @Param("dates") List<LocalDate> dates);
+
+    // One row per state per calendar day, restricted to that state's own 2 most recent calendar
+    // days with an update - independently per state, unlike findDistinctDatesByStateIdInOrderByDateDesc
+    // + findLatestPerDayByStateIdInAndDateIn, which force every requested state onto the same
+    // shared pair of dates (so a state last updated on a different day comes back with no row,
+    // i.e. null, for those dates). Used by /fund-breakup/latest-two-days when sumStates=false.
+    @Query(value = "SELECT DISTINCT ON (sfb.state_id, sfb.created_at::date) sfb.* " +
+            "FROM state_fund_breakup sfb " +
+            "WHERE sfb.state_id IN (:stateIds) " +
+            "AND sfb.created_at::date >= (" +
+            "    SELECT MIN(d) FROM (" +
+            "        SELECT DISTINCT created_at::date AS d FROM state_fund_breakup sfb2 " +
+            "        WHERE sfb2.state_id = sfb.state_id ORDER BY d DESC LIMIT 2" +
+            "    ) recent_dates" +
+            ") " +
+            "ORDER BY sfb.state_id, sfb.created_at::date, sfb.created_at DESC, sfb.id DESC",
+            nativeQuery = true)
+    List<StateFundBreakup> findLatestTwoDaysPerStateIn(@Param("stateIds") List<Integer> stateIds);
 }

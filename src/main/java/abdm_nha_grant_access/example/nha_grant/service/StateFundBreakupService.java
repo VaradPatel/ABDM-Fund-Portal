@@ -20,7 +20,9 @@ import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -42,6 +44,9 @@ public class StateFundBreakupService {
 
     @Autowired
     private IstatesRepository statesRepository;
+
+    @Value("${server.servlet.context-path:}")
+    private String contextPath;
 
     public List<StateFundBreakupResponse> getFundBreakups(List<Integer> stateIds) {
         List<States> targetStates = resolveStates(stateIds);
@@ -173,6 +178,26 @@ public class StateFundBreakupService {
         List<States> targetStates = resolveStates(stateIds);
         List<Integer> ids = targetStates.stream().map(States::getId).toList();
 
+        if (!sumStates) {
+            // Per-state view: each state gets its own 2 most recent calendar days, whichever
+            // dates those may be, rather than every state being forced onto one shared pair of
+            // dates (which showed as null for states last updated on a different day).
+            List<StateFundBreakup> rows = fundBreakupRepo.findLatestTwoDaysPerStateIn(ids);
+            Map<Integer, Map<LocalDate, StateFundBreakup>> byStateAndDate = groupByStateAndDate(rows);
+
+            List<StateFundBreakupSummary> summaries = new ArrayList<>();
+            for (States state : targetStates) {
+                Map<LocalDate, StateFundBreakup> dateMap = byStateAndDate.getOrDefault(state.getId(), Map.of());
+                List<LocalDate> stateDates = dateMap.keySet().stream().sorted().toList();
+                summaries.add(StateFundBreakupSummary.builder()
+                        .stateId(state.getId())
+                        .stateName(state.getName())
+                        .data(stateDates.stream().map(d -> toSnapshot(d, dateMap.get(d))).toList())
+                        .build());
+            }
+            return summaries;
+        }
+
         List<LocalDate> latestDates = fundBreakupRepo.findDistinctDatesByStateIdInOrderByDateDesc(ids).stream()
                 .map(java.sql.Date::toLocalDate)
                 .limit(2)
@@ -183,66 +208,75 @@ public class StateFundBreakupService {
             return List.of();
         }
 
-        List<StateFundBreakup> rows = fundBreakupRepo.findLatestPerDayByStateIdInAndDateIn(ids, latestDates);
+        // Each state contributes its own 2 most recent calendar days (whichever dates those may
+        // be for that state), not the shared pair of dates in `latestDates` - a state last
+        // updated on a different day would otherwise contribute nothing to that day's sum.
+        // `latestDates` is used only to label the 2 rows in the response ("most recent" /
+        // "second most recent" across all requested states).
+        List<StateFundBreakup> rows = fundBreakupRepo.findLatestTwoDaysPerStateIn(ids);
         Map<Integer, Map<LocalDate, StateFundBreakup>> byStateAndDate = groupByStateAndDate(rows);
 
-        if (sumStates) {
-            List<FundBreakupSnapshot> summed = new ArrayList<>();
-            for (LocalDate date : latestDates) {
-                BigDecimal totalReleased = BigDecimal.ZERO, totalExpenditure = BigDecimal.ZERO, totalBalance = BigDecimal.ZERO;
-                BigDecimal hrReleased = BigDecimal.ZERO, hrExpenditure = BigDecimal.ZERO, hrBalance = BigDecimal.ZERO;
-                BigDecimal iecCbReleased = BigDecimal.ZERO, iecCbExpenditure = BigDecimal.ZERO, iecCbBalance = BigDecimal.ZERO;
-                BigDecimal adminReleased = BigDecimal.ZERO, adminExpenditure = BigDecimal.ZERO, adminBalance = BigDecimal.ZERO;
-                for (Integer stateId : ids) {
-                    StateFundBreakup e = byStateAndDate.getOrDefault(stateId, Map.of()).get(date);
-                    if (e != null) {
-                        totalReleased = totalReleased.add(e.getTotalReleased());
-                        totalExpenditure = totalExpenditure.add(e.getTotalExpenditure());
-                        totalBalance = totalBalance.add(e.getTotalBalance());
-                        hrReleased = hrReleased.add(e.getHrReleased());
-                        hrExpenditure = hrExpenditure.add(e.getHrExpenditure());
-                        hrBalance = hrBalance.add(e.getHrBalance());
-                        iecCbReleased = iecCbReleased.add(e.getIecCbReleased());
-                        iecCbExpenditure = iecCbExpenditure.add(e.getIecCbExpenditure());
-                        iecCbBalance = iecCbBalance.add(e.getIecCbBalance());
-                        adminReleased = adminReleased.add(e.getAdminReleased());
-                        adminExpenditure = adminExpenditure.add(e.getAdminExpenditure());
-                        adminBalance = adminBalance.add(e.getAdminBalance());
-                    }
-                }
-                summed.add(FundBreakupSnapshot.builder()
-                        .reportDate(date)
-                        .totalFundReleased(totalReleased)
-                        .totalExpenditure(totalExpenditure)
-                        .totalBalance(totalBalance)
-                        .hrFundReleased(hrReleased)
-                        .hrExpenditure(hrExpenditure)
-                        .hrBalance(hrBalance)
-                        .iecCbFundReleased(iecCbReleased)
-                        .iecCbExpenditure(iecCbExpenditure)
-                        .iecCbBalance(iecCbBalance)
-                        .adminFundReleased(adminReleased)
-                        .adminExpenditure(adminExpenditure)
-                        .adminBalance(adminBalance)
-                        .build());
+        List<StateFundBreakup> mostRecentPerState = new ArrayList<>();
+        List<StateFundBreakup> secondMostRecentPerState = new ArrayList<>();
+        for (Integer stateId : ids) {
+            List<LocalDate> stateDates = byStateAndDate.getOrDefault(stateId, Map.of()).keySet().stream()
+                    .sorted()
+                    .toList();
+            if (!stateDates.isEmpty()) {
+                mostRecentPerState.add(byStateAndDate.get(stateId).get(stateDates.get(stateDates.size() - 1)));
             }
-            return List.of(StateFundBreakupSummary.builder()
-                    .stateId(null)
-                    .stateName("ALL")
-                    .data(summed)
-                    .build());
+            if (stateDates.size() > 1) {
+                secondMostRecentPerState.add(byStateAndDate.get(stateId).get(stateDates.get(stateDates.size() - 2)));
+            }
         }
 
-        List<StateFundBreakupSummary> summaries = new ArrayList<>();
-        for (States state : targetStates) {
-            Map<LocalDate, StateFundBreakup> dateMap = byStateAndDate.getOrDefault(state.getId(), Map.of());
-            summaries.add(StateFundBreakupSummary.builder()
-                    .stateId(state.getId())
-                    .stateName(state.getName())
-                    .data(latestDates.stream().map(d -> toSnapshot(d, dateMap.get(d))).toList())
-                    .build());
+        List<FundBreakupSnapshot> summed = new ArrayList<>();
+        if (latestDates.size() > 1) {
+            summed.add(sumSnapshot(latestDates.get(0), secondMostRecentPerState));
         }
-        return summaries;
+        summed.add(sumSnapshot(latestDates.get(latestDates.size() - 1), mostRecentPerState));
+
+        return List.of(StateFundBreakupSummary.builder()
+                .stateId(null)
+                .stateName("ALL")
+                .data(summed)
+                .build());
+    }
+
+    private FundBreakupSnapshot sumSnapshot(LocalDate date, List<StateFundBreakup> entities) {
+        BigDecimal totalReleased = BigDecimal.ZERO, totalExpenditure = BigDecimal.ZERO, totalBalance = BigDecimal.ZERO;
+        BigDecimal hrReleased = BigDecimal.ZERO, hrExpenditure = BigDecimal.ZERO, hrBalance = BigDecimal.ZERO;
+        BigDecimal iecCbReleased = BigDecimal.ZERO, iecCbExpenditure = BigDecimal.ZERO, iecCbBalance = BigDecimal.ZERO;
+        BigDecimal adminReleased = BigDecimal.ZERO, adminExpenditure = BigDecimal.ZERO, adminBalance = BigDecimal.ZERO;
+        for (StateFundBreakup e : entities) {
+            totalReleased = totalReleased.add(e.getTotalReleased());
+            totalExpenditure = totalExpenditure.add(e.getTotalExpenditure());
+            totalBalance = totalBalance.add(e.getTotalBalance());
+            hrReleased = hrReleased.add(e.getHrReleased());
+            hrExpenditure = hrExpenditure.add(e.getHrExpenditure());
+            hrBalance = hrBalance.add(e.getHrBalance());
+            iecCbReleased = iecCbReleased.add(e.getIecCbReleased());
+            iecCbExpenditure = iecCbExpenditure.add(e.getIecCbExpenditure());
+            iecCbBalance = iecCbBalance.add(e.getIecCbBalance());
+            adminReleased = adminReleased.add(e.getAdminReleased());
+            adminExpenditure = adminExpenditure.add(e.getAdminExpenditure());
+            adminBalance = adminBalance.add(e.getAdminBalance());
+        }
+        return FundBreakupSnapshot.builder()
+                .reportDate(date)
+                .totalFundReleased(totalReleased)
+                .totalExpenditure(totalExpenditure)
+                .totalBalance(totalBalance)
+                .hrFundReleased(hrReleased)
+                .hrExpenditure(hrExpenditure)
+                .hrBalance(hrBalance)
+                .iecCbFundReleased(iecCbReleased)
+                .iecCbExpenditure(iecCbExpenditure)
+                .iecCbBalance(iecCbBalance)
+                .adminFundReleased(adminReleased)
+                .adminExpenditure(adminExpenditure)
+                .adminBalance(adminBalance)
+                .build();
     }
 
     private Map<Integer, Map<LocalDate, StateFundBreakup>> groupByStateAndDate(List<StateFundBreakup> rows) {
@@ -300,6 +334,126 @@ public class StateFundBreakupService {
             results.add(applyAbsoluteUpdate(item));
         }
         return results;
+    }
+
+    // State Nodal Officer flow for a single state: each *_expenditure param is the exact new
+    // absolute total (not a delta) - the frontend computes the running total itself and posts
+    // it here, mirroring applyAbsoluteUpdate. The change vs. the current running total is
+    // computed and stored, and must not be negative (only State Coord's /edit endpoint can move
+    // a value down). Additionally lets an optional proof document be attached per sub-division
+    // (HR / IEC-CB / Admin), stored inline in the DB. Used by POST /state-fund-breakup/record.
+    @Transactional
+    public StateFundBreakupResponse recordExpenditureWithProof(Integer stateId,
+                                                                 BigDecimal hrExpenditure, MultipartFile hrProof,
+                                                                 BigDecimal iecCbExpenditure, MultipartFile iecCbProof,
+                                                                 BigDecimal adminExpenditure, MultipartFile adminProof)
+            throws IOException {
+        if (stateId == null) {
+            throw new GrantException("state_id is required");
+        }
+        States state = statesRepository.findById(stateId)
+                .orElseThrow(() -> new GrantException("state_id " + stateId + " does not exist"));
+
+        // Fail fast on any bad proof file before touching the DB.
+        ProofDocument hrDoc = readProofDocument(hrProof);
+        ProofDocument iecCbDoc = readProofDocument(iecCbProof);
+        ProofDocument adminDoc = readProofDocument(adminProof);
+
+        StateFundBreakup entity = baseFromPrevious(state);
+
+        if (hrExpenditure != null) {
+            BigDecimal newValue = nonNegative(hrExpenditure, "hr_expenditure");
+            BigDecimal change = nonNegativeChange(newValue.subtract(entity.getHrExpenditure()), "hr_expenditure");
+            entity.setHrExpenditureChange(change);
+            entity.setHrExpenditure(newValue);
+        }
+        if (iecCbExpenditure != null) {
+            BigDecimal newValue = nonNegative(iecCbExpenditure, "iec_cb_expenditure");
+            BigDecimal change = nonNegativeChange(newValue.subtract(entity.getIecCbExpenditure()), "iec_cb_expenditure");
+            entity.setIecCbExpenditureChange(change);
+            entity.setIecCbExpenditure(newValue);
+        }
+        if (adminExpenditure != null) {
+            BigDecimal newValue = nonNegative(adminExpenditure, "admin_expenditure");
+            BigDecimal change = nonNegativeChange(newValue.subtract(entity.getAdminExpenditure()), "admin_expenditure");
+            entity.setAdminExpenditureChange(change);
+            entity.setAdminExpenditure(newValue);
+        }
+
+        if (hrDoc != null) {
+            entity.setHrProofDocumentName(hrDoc.name());
+            entity.setHrProofDocumentContentType(hrDoc.contentType());
+            entity.setHrProofDocumentData(hrDoc.data());
+        }
+        if (iecCbDoc != null) {
+            entity.setIecCbProofDocumentName(iecCbDoc.name());
+            entity.setIecCbProofDocumentContentType(iecCbDoc.contentType());
+            entity.setIecCbProofDocumentData(iecCbDoc.data());
+        }
+        if (adminDoc != null) {
+            entity.setAdminProofDocumentName(adminDoc.name());
+            entity.setAdminProofDocumentContentType(adminDoc.contentType());
+            entity.setAdminProofDocumentData(adminDoc.data());
+        }
+
+        recalculate(entity);
+        entity = fundBreakupRepo.save(entity);
+        return toResponse(state, entity);
+    }
+
+    public StateFundBreakup getHrProofDocument(Integer id) {
+        StateFundBreakup entity = findOrThrow(id);
+        if (entity.getHrProofDocumentData() == null) {
+            throw new GrantException("No HR proof document has been uploaded for state fund breakup row " + id);
+        }
+        return entity;
+    }
+
+    public StateFundBreakup getIecCbProofDocument(Integer id) {
+        StateFundBreakup entity = findOrThrow(id);
+        if (entity.getIecCbProofDocumentData() == null) {
+            throw new GrantException("No IEC-CB proof document has been uploaded for state fund breakup row " + id);
+        }
+        return entity;
+    }
+
+    public StateFundBreakup getAdminProofDocument(Integer id) {
+        StateFundBreakup entity = findOrThrow(id);
+        if (entity.getAdminProofDocumentData() == null) {
+            throw new GrantException("No Admin proof document has been uploaded for state fund breakup row " + id);
+        }
+        return entity;
+    }
+
+    private StateFundBreakup findOrThrow(Integer id) {
+        if (id == null) {
+            throw new GrantException("id is required");
+        }
+        return fundBreakupRepo.findById(id)
+                .orElseThrow(() -> new GrantException("state_fund_breakup row not found for id " + id));
+    }
+
+    private record ProofDocument(String name, String contentType, byte[] data) {
+    }
+
+    private ProofDocument readProofDocument(MultipartFile file) throws IOException {
+        if (file == null || file.isEmpty()) {
+            return null;
+        }
+        String name = file.getOriginalFilename();
+        if (name == null || name.isBlank()) {
+            throw new GrantException("Uploaded proof document must have a file name");
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) {
+            throw new GrantException("File '" + name + "' has no file extension");
+        }
+        String extension = name.substring(dot + 1).toLowerCase();
+        if (!FileStorageService.ALLOWED_EXTENSIONS.contains(extension)) {
+            throw new GrantException("File '" + name + "' has an unsupported type. Allowed: "
+                    + FileStorageService.ALLOWED_EXTENSIONS);
+        }
+        return new ProofDocument(name, file.getContentType(), file.getBytes());
     }
 
     private StateFundBreakup baseFromPrevious(States state) {
@@ -487,6 +641,7 @@ public class StateFundBreakupService {
                     .build();
         }
         return StateFundBreakupResponse.builder()
+                .id(f.getId())
                 .stateId(state.getId())
                 .stateName(state.getName())
                 .totalReleased(f.getTotalReleased())
@@ -497,16 +652,28 @@ public class StateFundBreakupService {
                 .hrExpenditure(f.getHrExpenditure())
                 .hrExpenditureChange(f.getHrExpenditureChange())
                 .hrBalance(f.getHrBalance())
+                .hrProofDocumentName(f.getHrProofDocumentName())
+                .hasHrProofDocument(f.getHrProofDocumentData() != null)
+                .hrProofDocumentUrl(f.getHrProofDocumentData() != null
+                        ? contextPath + "/state-fund-breakup/" + f.getId() + "/hr-proof-document" : null)
                 .iecCbReleased(f.getIecCbReleased())
                 .iecCbReleasedChange(f.getIecCbReleasedChange())
                 .iecCbExpenditure(f.getIecCbExpenditure())
                 .iecCbExpenditureChange(f.getIecCbExpenditureChange())
                 .iecCbBalance(f.getIecCbBalance())
+                .iecCbProofDocumentName(f.getIecCbProofDocumentName())
+                .hasIecCbProofDocument(f.getIecCbProofDocumentData() != null)
+                .iecCbProofDocumentUrl(f.getIecCbProofDocumentData() != null
+                        ? contextPath + "/state-fund-breakup/" + f.getId() + "/iec-cb-proof-document" : null)
                 .adminReleased(f.getAdminReleased())
                 .adminReleasedChange(f.getAdminReleasedChange())
                 .adminExpenditure(f.getAdminExpenditure())
                 .adminExpenditureChange(f.getAdminExpenditureChange())
                 .adminBalance(f.getAdminBalance())
+                .adminProofDocumentName(f.getAdminProofDocumentName())
+                .hasAdminProofDocument(f.getAdminProofDocumentData() != null)
+                .adminProofDocumentUrl(f.getAdminProofDocumentData() != null
+                        ? contextPath + "/state-fund-breakup/" + f.getId() + "/admin-proof-document" : null)
                 .updatedAt(f.getUpdatedAt())
                 .build();
     }

@@ -192,33 +192,37 @@ public class PfmsExpenditureReportService {
             return List.of();
         }
 
-        List<PfmsExpenditureReport> reports = filterByFinancialYearAndQuarter(
-                pfmsExpenditureReportRepo.findByStateIdInAndReportDateIn(stateIds, latestDates),
-                financialYear, quarter);
-
-        Map<Integer, Map<LocalDate, PfmsExpenditureReport>> byStateAndDate = groupByStateAndDate(reports);
-
         if (sumStates) {
-            List<PfmsExpenditureSnapshot> summed = new ArrayList<>();
-            for (LocalDate date : latestDates) {
-                BigDecimal fund = BigDecimal.ZERO;
-                BigDecimal expenditure = BigDecimal.ZERO;
-                BigDecimal balance = BigDecimal.ZERO;
-                for (Integer stateId : stateIds) {
-                    PfmsExpenditureReport report = byStateAndDate.getOrDefault(stateId, Map.of()).get(date);
-                    if (report != null) {
-                        fund = fund.add(report.getTotalFundReleased());
-                        expenditure = expenditure.add(report.getTotalSuccessExpenditure());
-                        balance = balance.add(report.getBalance());
-                    }
+            // Each state contributes its own 2 most recent report dates (whichever dates those
+            // may be for that state), not the shared pair of dates in `latestDates` - a state
+            // last reported on a different day would otherwise contribute nothing to that day's
+            // sum. `latestDates` is used only to label the 2 rows in the response ("most recent"
+            // / "second most recent" across all requested states).
+            Map<Integer, Map<LocalDate, PfmsExpenditureReport>> allByStateAndDate = groupByStateAndDate(
+                    filterByFinancialYearAndQuarter(
+                            pfmsExpenditureReportRepo.findByStateIdIn(stateIds), financialYear, quarter));
+
+            List<PfmsExpenditureReport> mostRecentPerState = new ArrayList<>();
+            List<PfmsExpenditureReport> secondMostRecentPerState = new ArrayList<>();
+            for (Integer stateId : stateIds) {
+                List<LocalDate> stateDates = allByStateAndDate.getOrDefault(stateId, Map.of()).keySet().stream()
+                        .sorted()
+                        .collect(Collectors.toList());
+                if (!stateDates.isEmpty()) {
+                    mostRecentPerState.add(allByStateAndDate.get(stateId).get(stateDates.get(stateDates.size() - 1)));
                 }
-                summed.add(PfmsExpenditureSnapshot.builder()
-                        .reportDate(date)
-                        .totalFundReleased(fund)
-                        .totalSuccessExpenditure(expenditure)
-                        .balance(balance)
-                        .build());
+                if (stateDates.size() > 1) {
+                    secondMostRecentPerState.add(
+                            allByStateAndDate.get(stateId).get(stateDates.get(stateDates.size() - 2)));
+                }
             }
+
+            List<PfmsExpenditureSnapshot> summed = new ArrayList<>();
+            if (latestDates.size() > 1) {
+                summed.add(sumSnapshot(latestDates.get(0), secondMostRecentPerState));
+            }
+            summed.add(sumSnapshot(latestDates.get(latestDates.size() - 1), mostRecentPerState));
+
             return List.of(StateExpenditureSummary.builder()
                     .stateId(null)
                     .stateName("ALL")
@@ -226,6 +230,11 @@ public class PfmsExpenditureReportService {
                     .build());
         }
 
+        List<PfmsExpenditureReport> reports = filterByFinancialYearAndQuarter(
+                pfmsExpenditureReportRepo.findByStateIdInAndReportDateIn(stateIds, latestDates),
+                financialYear, quarter);
+
+        Map<Integer, Map<LocalDate, PfmsExpenditureReport>> byStateAndDate = groupByStateAndDate(reports);
         Map<Integer, States> statesById = statesRepository.findAllById(stateIds).stream()
                 .collect(Collectors.toMap(States::getId, s -> s));
 
@@ -239,6 +248,23 @@ public class PfmsExpenditureReportService {
                     .build());
         }
         return summaries;
+    }
+
+    private PfmsExpenditureSnapshot sumSnapshot(LocalDate date, List<PfmsExpenditureReport> reports) {
+        BigDecimal fund = BigDecimal.ZERO;
+        BigDecimal expenditure = BigDecimal.ZERO;
+        BigDecimal balance = BigDecimal.ZERO;
+        for (PfmsExpenditureReport report : reports) {
+            fund = fund.add(report.getTotalFundReleased());
+            expenditure = expenditure.add(report.getTotalSuccessExpenditure());
+            balance = balance.add(report.getBalance());
+        }
+        return PfmsExpenditureSnapshot.builder()
+                .reportDate(date)
+                .totalFundReleased(fund)
+                .totalSuccessExpenditure(expenditure)
+                .balance(balance)
+                .build();
     }
 
     // A states list containing 0 is a sentinel meaning "all states" (used by callers who

@@ -18,6 +18,8 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.method.P;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -37,8 +39,9 @@ public class ProposalController {
     private FileStorageService fileStorageService;
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("@accessGuard.canAccessState(#stateId)")
     public ResponseEntity<?> uploadProposal(
-            @RequestParam("state_id") Integer stateId,
+            @P("stateId") @RequestParam("state_id") Integer stateId,
             @RequestParam("financial_year") String financialYear,
             @RequestParam(value = "quarter", required = false) String quarter,
             @RequestParam("tranche") Integer tranche,
@@ -88,7 +91,8 @@ public class ProposalController {
     // bounce it back to the state bucket for editing, or - once accepted - MOVE_TO_FILE
     // (with fileId) to record the external file reference it was filed under.
     @PostMapping("/action")
-    public ResponseEntity<?> actionOnProposal(@Valid @RequestBody ProposalActionRequest request) {
+    @PreAuthorize("@accessGuard.canAccessProposal(#request.requestId)")
+    public ResponseEntity<?> actionOnProposal(@P("request") @Valid @RequestBody ProposalActionRequest request) {
         try {
             String actingUserEmail = SecurityContextHolder.getContext().getAuthentication().getName();
             ProposalResponse result = proposalService.actionOnProposal(
@@ -108,8 +112,9 @@ public class ProposalController {
     // query). This is a full file replace: every previously uploaded file for the proposal is
     // deleted and only the files attached to this call are kept.
     @PostMapping(value = "/edit", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("@accessGuard.canAccessProposal(#requestId)")
     public ResponseEntity<?> editProposal(
-            @RequestParam("request_id") String requestId,
+            @P("requestId") @RequestParam("request_id") String requestId,
             @RequestParam(value = "quarter", required = false) String quarter,
             @RequestParam(value = "tranche", required = false) Integer tranche,
             @RequestParam(value = "category_id", required = false) Integer categoryId,

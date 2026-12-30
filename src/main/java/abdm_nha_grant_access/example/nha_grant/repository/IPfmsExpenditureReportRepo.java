@@ -16,6 +16,8 @@ public interface IPfmsExpenditureReportRepo extends JpaRepository<PfmsExpenditur
 
     List<PfmsExpenditureReport> findByStateIdInAndReportDateBetween(List<Integer> stateIds, LocalDate startDate, LocalDate endDate);
 
+    List<PfmsExpenditureReport> findByStateIdIn(List<Integer> stateIds);
+
     @Query("SELECT DISTINCT p.reportDate FROM PfmsExpenditureReport p WHERE p.stateId IN :stateIds ORDER BY p.reportDate DESC")
     List<LocalDate> findDistinctReportDatesByStateIdInOrderByReportDateDesc(@Param("stateIds") List<Integer> stateIds);
 }

@@ -282,7 +282,8 @@ paths:
       tags: [User Approval]
       summary: Approve or reject a pending user's registration
       description: >
-        On approval (`isApproved: true`), generates a login SMS with a
+        Caller must be authenticated with the `NHA Admin` authority. On
+        approval (`isApproved: true`), generates a login SMS with a
         default password (`Nha@123`) sent to the user's mobile number.
       requestBody:
         required: true
@@ -304,6 +305,8 @@ paths:
               schema:
                 type: string
                 example: "user not found"
+        "403":
+          description: Caller lacks the NHA Admin authority
         "500":
           description: Unexpected error while updating user approval
           content:
@@ -695,8 +698,13 @@ paths:
         When `sumStates=true`, returns a single entry (`stateId: null`,
         `stateName: "ALL"`) whose `data` values are the sum of
         totalFundReleased / totalSuccessExpenditure / balance across all
-        requested states for each of the 2 dates. When `sumStates=false`
-        (default), returns one entry per state instead.
+        requested states for 2 rows, labeled with the overall latest 2
+        report dates. Each state contributes its own most recent and
+        second most recent report independently (not the report matching
+        those exact 2 dates) - so a state last reported on a different day
+        still contributes to the sum instead of being silently dropped.
+        When `sumStates=false` (default), returns one entry per state
+        instead.
       parameters:
         - name: states
           in: query
@@ -978,8 +986,13 @@ paths:
         each day's latest update.
         When `sumStates=true`, returns a single entry (`stateId: null`,
         `stateName: "ALL"`) whose `data` values are the sum of all amount
-        fields across all requested states for each of the 2 days. When
-        `sumStates=false` (default), returns one entry per state instead.
+        fields across all requested states for 2 rows, labeled with the
+        overall latest 2 update dates. Each state contributes its own most
+        recent and second most recent update independently (not the update
+        matching those exact 2 dates) - so a state last updated on a
+        different day still contributes to the sum instead of being
+        silently dropped. When `sumStates=false` (default), returns one
+        entry per state instead.
       parameters:
         - name: states
           in: query
@@ -1099,10 +1112,13 @@ paths:
       summary: Submit a state's proposal documents for a financial year/tranche/category
       description: >
         Requires a Bearer token — the submitting user's email is taken from
-        the token, not from the request body. Each file field accepts
-        multiple files and is optional, but at least one file across all
-        fields should be attached. Allowed file extensions: pdf, xls, xlsx,
-        doc, docx. Files are stored on local disk under
+        the token, not from the request body. Caller must be able to access
+        state_id: NHA Admin, State Coord, Coord-Finance and Manager can
+        access any state; a State Nodal Officer only their own assigned
+        state(s). ucFiles (Utilization Certificate) is mandatory - at least
+        one non-empty file must be attached. The other file fields each
+        accept multiple files and are optional. Allowed file extensions: pdf,
+        xls, xlsx, doc, docx. Files are stored on local disk under
         `{proposal.upload-dir}/{requestId}/{heading}/`; if any file fails to
         store, already-written files for the request are cleaned up.
       requestBody:
@@ -1111,7 +1127,7 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              required: [state_id, financial_year, tranche, category_id, amount_requested]
+              required: [state_id, financial_year, tranche, category_id, amount_requested, ucFiles]
               properties:
                 state_id:
                   type: integer
@@ -1139,7 +1155,9 @@ paths:
                   items:
                     type: string
                     format: binary
-                  description: Utilization Certificate files.
+                  description: >
+                    Mandatory - Utilization Certificate files. At least one
+                    non-empty file is required.
                 reconcileFiles:
                   type: array
                   items:
@@ -1177,6 +1195,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          description: Caller cannot access state_id
         "500":
           description: Upload failed (e.g. disk write error)
           content:
@@ -1290,7 +1310,8 @@ paths:
         is already status 3 (Accepted by NHA State Coord); it requires
         file_id (the external file reference the proposal is filed under)
         and moves it to status 5 (Moved to File). The acting user's identity
-        is taken from the Bearer token.
+        is taken from the Bearer token. Caller must be able to access the
+        proposal's state (see /proposal/upload access rules).
       requestBody:
         required: true
         content:
@@ -1313,6 +1334,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          description: Caller cannot access the proposal's state
         "500":
           description: Unexpected server error
           content:
@@ -1331,9 +1354,14 @@ paths:
         heading (ucFiles, reconcileFiles, fundAllocationFiles,
         unspendBalanceFiles, othersFiles): only the headings you attach new
         files for are deleted (disk + DB) and replaced - headings you don't
-        attach anything for keep whatever was uploaded for them earlier. On
+        attach anything for keep whatever was uploaded for them earlier. The
+        proposal must end up with at least one UC file: if you don't attach
+        new ucFiles, the proposal must already have a UC file on record from
+        the original submission, otherwise the call fails validation. On
         success the proposal moves back to status 2 (Pending at NHA State
         Coord). The acting user's identity is taken from the Bearer token.
+        Caller must be able to access the proposal's state (see
+        /proposal/upload access rules).
       requestBody:
         required: true
         content:
@@ -1397,6 +1425,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          description: Caller cannot access the proposal's state
         "500":
           description: Unexpected server error
           content:
@@ -1457,7 +1487,10 @@ paths:
         Coord flow, which takes the exact resulting total instead and can
         produce a negative change. proofDocument is optional; if attached,
         allowed extensions are pdf, xls, xlsx, doc, docx, and the file is
-        stored inline in the database (not on disk).
+        stored inline in the database (not on disk). Caller must be able to
+        access state_id: NHA Admin, State Coord, Coord-Finance and Manager
+        can access any state; a State Nodal Officer only their own assigned
+        state(s).
       requestBody:
         required: true
         content:
@@ -1495,6 +1528,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          description: Caller cannot access state_id
         "500":
           description: Unexpected server error
           content:
@@ -1555,7 +1590,10 @@ paths:
         and can be negative (e.g. correcting a Nodal Officer's over-reported
         expenditure). proofDocument is optional; if attached, allowed
         extensions are pdf, xls, xlsx, doc, docx, and the file is stored
-        inline in the database (not on disk).
+        inline in the database (not on disk). Caller must be able to access
+        state_id: NHA Admin, State Coord, Coord-Finance and Manager can
+        access any state; a State Nodal Officer only their own assigned
+        state(s).
       requestBody:
         required: true
         content:
@@ -1593,6 +1631,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          description: Caller cannot access state_id
         "500":
           description: Unexpected server error
           content:
@@ -1808,7 +1848,10 @@ paths:
         from the new absolute values. A state with no prior record is
         created on first update, treating its prior total as 0. The whole
         batch is applied in a single transaction - if any entry is invalid,
-        nothing is saved.
+        nothing is saved. Caller must be able to access every state_id in
+        `updates`: NHA Admin, State Coord, Coord-Finance and Manager can
+        access any state; a State Nodal Officer only their own assigned
+        state(s).
       requestBody:
         required: true
         content:
@@ -1832,6 +1875,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          description: Caller cannot access one or more state_id values in updates
         "500":
           description: Unexpected server error
           content:
@@ -1856,7 +1901,10 @@ paths:
         history row (the previous row for that state is left untouched). A
         state with no prior record is created on first update, treating its
         prior values as 0. The whole batch is applied in a single
-        transaction - if any entry is invalid, nothing is saved.
+        transaction - if any entry is invalid, nothing is saved. Caller must
+        be able to access every state_id in `updates`: NHA Admin, State
+        Coord, Coord-Finance and Manager can access any state; a State
+        Nodal Officer only their own assigned state(s).
       requestBody:
         required: true
         content:
@@ -1876,6 +1924,181 @@ paths:
           description: >
             Validation failed (e.g. missing state_id, state_id does not
             exist, a value is negative)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Caller cannot access one or more state_id values in updates
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /state-fund-breakup/record:
+    post:
+      tags: [State Fund Breakup]
+      summary: "State Nodal Officer: log expenditure changes for a single state, with optional proof documents"
+      description: >
+        Single-state counterpart to POST /state-fund-breakup/edit, for the
+        "record expenditure" UI flow that needs to attach evidence.
+        hr_expenditure, iec_cb_expenditure, admin_expenditure are each
+        optional and, if supplied, are the exact new absolute total for that
+        sub-division (not a delta) - the change vs. the current running
+        total is computed and stored automatically, and must not be
+        negative (only State Coord's /edit endpoint can move a value down),
+        plus an optional proof document per sub-division: hrProof,
+        iecCbProof, adminProof. Each proof is completely optional and
+        independent of the others - a state can attach a proof for HR only,
+        for all three, or for none. Allowed file extensions: pdf, xls, xlsx,
+        doc, docx. Files are stored inline in the database (not on disk).
+        The result is saved as a new history row, as with POST
+        /state-fund-breakup. Caller must be able to access state_id: NHA
+        Admin, State Coord, Coord-Finance and Manager can access any state;
+        a State Nodal Officer only their own assigned state(s).
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [state_id]
+              properties:
+                state_id:
+                  type: integer
+                hr_expenditure:
+                  type: number
+                  format: decimal
+                  description: Optional. Exact new absolute HR expenditure total. Must not be less than the current total.
+                hrProof:
+                  type: string
+                  format: binary
+                  description: Optional proof document for the HR expenditure entry.
+                iec_cb_expenditure:
+                  type: number
+                  format: decimal
+                  description: Optional. Exact new absolute IEC-CB expenditure total. Must not be less than the current total.
+                iecCbProof:
+                  type: string
+                  format: binary
+                  description: Optional proof document for the IEC-CB expenditure entry.
+                admin_expenditure:
+                  type: number
+                  format: decimal
+                  description: Optional. Exact new absolute Admin expenditure total. Must not be less than the current total.
+                adminProof:
+                  type: string
+                  format: binary
+                  description: Optional proof document for the Admin expenditure entry.
+      responses:
+        "200":
+          description: Recalculated fund breakup for the state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StateFundBreakupResponse"
+        "400":
+          description: >
+            Validation failed (e.g. missing state_id, state_id does not
+            exist, a change is negative, a proof file has no extension or a
+            disallowed type)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Caller cannot access state_id
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /state-fund-breakup/{id}/hr-proof-document:
+    get:
+      tags: [State Fund Breakup]
+      summary: Download the HR proof document for a state fund breakup row
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: File contents, streamed with a Content-Disposition attachment header
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Row not found, or no HR proof document has been uploaded for it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /state-fund-breakup/{id}/iec-cb-proof-document:
+    get:
+      tags: [State Fund Breakup]
+      summary: Download the IEC-CB proof document for a state fund breakup row
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: File contents, streamed with a Content-Disposition attachment header
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Row not found, or no IEC-CB proof document has been uploaded for it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /state-fund-breakup/{id}/admin-proof-document:
+    get:
+      tags: [State Fund Breakup]
+      summary: Download the Admin proof document for a state fund breakup row
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: File contents, streamed with a Content-Disposition attachment header
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Row not found, or no Admin proof document has been uploaded for it
           content:
             application/json:
               schema:
@@ -2365,6 +2588,13 @@ components:
         released / releasedChange / expenditure / expenditureChange /
         balance.
       properties:
+        id:
+          type: integer
+          nullable: true
+          description: >
+            Id of the latest state_fund_breakup row. Null if this state has
+            never been edited. Used to build the proof document download
+            URLs below.
         stateId:
           type: integer
         stateName:
@@ -2402,6 +2632,15 @@ components:
           type: number
           format: decimal
           description: hrReleased - hrExpenditure.
+        hrProofDocumentName:
+          type: string
+          nullable: true
+        hasHrProofDocument:
+          type: boolean
+        hrProofDocumentUrl:
+          type: string
+          nullable: true
+          description: Null until an HR proof document has been uploaded. See GET /state-fund-breakup/{id}/hr-proof-document.
         iecCbReleased:
           type: number
           format: decimal
@@ -2418,6 +2657,15 @@ components:
           type: number
           format: decimal
           description: iecCbReleased - iecCbExpenditure.
+        iecCbProofDocumentName:
+          type: string
+          nullable: true
+        hasIecCbProofDocument:
+          type: boolean
+        iecCbProofDocumentUrl:
+          type: string
+          nullable: true
+          description: Null until an IEC-CB proof document has been uploaded. See GET /state-fund-breakup/{id}/iec-cb-proof-document.
         adminReleased:
           type: number
           format: decimal
@@ -2434,6 +2682,15 @@ components:
           type: number
           format: decimal
           description: adminReleased - adminExpenditure.
+        adminProofDocumentName:
+          type: string
+          nullable: true
+        hasAdminProofDocument:
+          type: boolean
+        adminProofDocumentUrl:
+          type: string
+          nullable: true
+          description: Null until an Admin proof document has been uploaded. See GET /state-fund-breakup/{id}/admin-proof-document.
         updatedAt:
           type: string
           format: date-time

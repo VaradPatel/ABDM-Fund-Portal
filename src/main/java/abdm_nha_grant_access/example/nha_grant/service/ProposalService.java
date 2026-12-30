@@ -65,8 +65,15 @@ public class ProposalService {
     @Autowired
     private IProposalWorkflowHistoryRepo workflowHistoryRepo;
 
+    @Autowired
+    private OtpService otpService;
+
     @Value("${server.servlet.context-path:}")
     private String contextPath;
+
+    // Role id of an NHA State Coord within user_state_role - the reviewer(s) notified when a
+    // proposal for their state reaches PENDING_AT_NHA_STATE_COORD.
+    private static final int NHA_STATE_COORD_ROLE_ID = 2;
 
     @Transactional
     public ProposalUploadResponse submitProposal(Integer stateId, String financialYear, String quarter,
@@ -82,7 +89,7 @@ public class ProposalService {
         if (stateId == null) {
             throw new GrantException("state_id is required");
         }
-        statesRepository.findById(stateId)
+        States state = statesRepository.findById(stateId)
                 .orElseThrow(() -> new GrantException("state_id " + stateId + " does not exist"));
 
         if (financialYear == null || financialYear.isBlank()) {
@@ -108,6 +115,10 @@ public class ProposalService {
         }
         if (amountRequested.compareTo(BigDecimal.ZERO) <= 0) {
             throw new GrantException("amount_requested must be greater than 0");
+        }
+        boolean hasUcFile = ucFiles != null && ucFiles.stream().anyMatch(f -> f != null && !f.isEmpty());
+        if (!hasUcFile) {
+            throw new GrantException("At least one UC (Utilization Certificate) document is required");
         }
 
         User user = userRepo.findByEmail(requesterEmail)
@@ -194,6 +205,8 @@ public class ProposalService {
             throw e;
         }
 
+        notifyProposalReachedNhaStateCoord(requestId, category.getLabel(), state, user);
+
         return ProposalUploadResponse.builder()
                 .requestId(requestId)
                 .message("Proposal submitted successfully")
@@ -279,7 +292,7 @@ public class ProposalService {
         proposal.setRemarks(action.isRemarksRequired() ? remarks.trim() : null);
         if (action.isFileIdRequired()) {
             proposal.setFileId(fileId.trim());
-        }
+       }
         proposal = proposalRepo.save(proposal);
 
         WorkflowAction historyAction = switch (action) {
@@ -369,6 +382,15 @@ public class ProposalService {
             }
         }
 
+        boolean hasNewUcFiles = ucFiles != null && ucFiles.stream().anyMatch(f -> f != null && !f.isEmpty());
+        if (!hasNewUcFiles) {
+            boolean hasExistingUcFiles = proposalFileRepo.findByProposalId(proposal.getId()).stream()
+                    .anyMatch(f -> UploadHeading.UC.name().equals(f.getHeading()));
+            if (!hasExistingUcFiles) {
+                throw new GrantException("At least one UC (Utilization Certificate) document is required");
+            }
+        }
+
         proposal.setStatus(ProposalStatus.PENDING_AT_NHA_STATE_COORD.getId());
         proposal = proposalRepo.save(proposal);
 
@@ -410,8 +432,12 @@ public class ProposalService {
         logHistory(proposal.getId(), actingUser.getId(), WorkflowAction.EDITED_RESUBMITTED, normalizedRemarks,
                 proposal.getStatus());
 
-        String stateName = statesRepository.findById(proposal.getStateId()).map(States::getName).orElse(null);
-        return toProposalResponse(proposal, proposalFileRepo.findByProposalId(proposal.getId()), stateName);
+        States state = statesRepository.findById(proposal.getStateId()).orElse(null);
+        ProposalCategory category = ProposalCategory.fromId(proposal.getCategoryId());
+        notifyProposalReachedNhaStateCoord(proposal.getRequestId(), category.getLabel(), state, actingUser);
+
+        return toProposalResponse(proposal, proposalFileRepo.findByProposalId(proposal.getId()),
+                state == null ? null : state.getName());
     }
 
     public ProposalFile getProposalFile(Integer fileId) {
@@ -450,6 +476,27 @@ public class ProposalService {
                     .createdAt(h.getCreatedAt())
                     .build();
         }).toList();
+    }
+
+    // Notifies the submitter that their GIA request reached NHA, and the NHA State Coord(s)
+    // for that state that a proposal is now waiting on their review. Runs after the proposal
+    // is durably saved (submitProposal/editProposal), so an SMS gateway hiccup here must not
+    // roll back an otherwise-successful submission.
+    private void notifyProposalReachedNhaStateCoord(String requestId, String proposalTypeLabel, States state,
+                                                      User submittingUser) {
+        try {
+            otpService.sendProposalSubmittedToNha(submittingUser.getMobileNumber(), requestId, proposalTypeLabel);
+
+            String stateName = state == null ? "the state" : state.getName();
+            List<User> coords = state == null ? List.of()
+                    : userRepo.findUserByStateAndRole(NHA_STATE_COORD_ROLE_ID, state.getId());
+            for (User coord : coords) {
+                otpService.sendProposalReceivedForReview(coord.getMobileNumber(), requestId, proposalTypeLabel,
+                        stateName);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Failed to send proposal notification SMS for request_id {}", requestId, e);
+        }
     }
 
     private void logHistory(Integer proposalId, Integer userId, WorkflowAction action, String remarks,

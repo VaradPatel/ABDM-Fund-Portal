@@ -11,9 +11,11 @@ import abdm_nha_grant_access.example.nha_grant.redis.repository.IOtpRepository;
 import abdm_nha_grant_access.example.nha_grant.repository.IstatesRepository;
 import abdm_nha_grant_access.example.nha_grant.repository.UserRepo;
 import abdm_nha_grant_access.example.nha_grant.utils.RSAUtil;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -29,6 +31,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
+@Slf4j
 @Service
 public class OtpService implements IOtp {
     @Autowired
@@ -149,6 +152,44 @@ public class OtpService implements IOtp {
 
         String message = String.format("Dear User, %s is OTP for verification of your mobile number ending with %s. National Health Authority", otp, lastFourDigits);
 
+        return sendSms(mobileNumber, message, "1007654642424465739");
+    }
+
+    // Sent to the NHA State Coord(s) of a proposal's state when a proposal is submitted
+    // (or resubmitted) and lands in PENDING_AT_NHA_STATE_COORD, awaiting their review.
+    // @Async so a slow/failing SMS gateway never blocks or fails the proposal request itself;
+    // errors are caught and logged here rather than left to propagate onto the async thread.
+    @Async
+    public void sendProposalReceivedForReview(String mobileNumber, String requestId, String proposalType,
+                                               String fromStateName) {
+        try {
+            String message = String.format(
+                    "Dear User,\n" +
+                            "GIA Request No. %s for the Proposal Type %s has been received from %s for your review.\n" +
+                            "National Health Authority",
+                    requestId, proposalType, fromStateName
+            );
+            sendSms(mobileNumber, message, "1077202840031435082");
+        } catch (RuntimeException e) {
+            log.warn("Failed to send 'received for review' SMS for request_id {} to {}", requestId, mobileNumber, e);
+        }
+    }
+
+    // Sent to the submitting/resubmitting user to confirm their GIA request reached NHA.
+    @Async
+    public void sendProposalSubmittedToNha(String mobileNumber, String requestId, String proposalType) {
+        try {
+            String message = String.format(
+                    "Dear User , GIA Request No.%s for the Proposal Type: %s has been submitted to NHA for verification. ABDM,NHA.",
+                    requestId, proposalType
+            );
+            sendSms(mobileNumber, message, "1077295970032142916");
+        } catch (RuntimeException e) {
+            log.warn("Failed to send 'submitted to NHA' SMS for request_id {} to {}", requestId, mobileNumber, e);
+        }
+    }
+
+    private String sendSms(String mobileNumber, String message, String dltTemplateId) {
         System.out.println("message is " + message);
         MultiValueMap<String, String> body = new LinkedMultiValueMap<>();
         body.add("userid", "abhaotp");
@@ -159,7 +200,7 @@ public class OtpService implements IOtp {
         body.add("msg", message);
         body.add("sendMethod", "quick");
         body.add("msgType", "text");
-        body.add("dltTemplateId", "1007654642424465739");
+        body.add("dltTemplateId", dltTemplateId);
         body.add("output", "json");
         body.add("duplicatecheck", "true");
 

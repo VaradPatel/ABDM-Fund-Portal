@@ -12,6 +12,8 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.method.P;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -30,8 +32,9 @@ public class ExpenditureController {
     // running total for this state+category (must be positive). See POST /set-total below for
     // the State Coord flow, which takes the exact resulting total instead.
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("@accessGuard.canAccessState(#stateId)")
     public ResponseEntity<?> createExpenditure(
-            @RequestParam("state_id") Integer stateId,
+            @P("stateId") @RequestParam("state_id") Integer stateId,
             @RequestParam("category_id") Integer categoryId,
             @RequestParam("amount_expenditure") BigDecimal amountExpenditure,
             @RequestParam(value = "proofDocument", required = false) MultipartFile proofDocument) {
@@ -51,8 +54,9 @@ public class ExpenditureController {
     // (not a delta) - the change vs. the current running total is computed and stored, and can
     // be negative (e.g. correcting a Nodal Officer's over-reported expenditure).
     @PostMapping(value = "/set-total", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("@accessGuard.canAccessState(#stateId)")
     public ResponseEntity<?> setTotalExpenditure(
-            @RequestParam("state_id") Integer stateId,
+            @P("stateId") @RequestParam("state_id") Integer stateId,
             @RequestParam("category_id") Integer categoryId,
             @RequestParam("amount_expenditure") BigDecimal amountExpenditure,
             @RequestParam(value = "proofDocument", required = false) MultipartFile proofDocument) {

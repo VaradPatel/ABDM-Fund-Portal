@@ -52,6 +52,17 @@ public class StateFundBreakup {
     @Column(name = "hr_balance", nullable = false)
     private BigDecimal hrBalance;
 
+    // Optional proof document for this row's HR expenditure entry (POST /state-fund-breakup/record),
+    // stored inline as bytes rather than on disk - same convention as Expenditure.proofDocument*.
+    @Column(name = "hr_proof_document_name")
+    private String hrProofDocumentName;
+
+    @Column(name = "hr_proof_document_content_type")
+    private String hrProofDocumentContentType;
+
+    @Column(name = "hr_proof_document_data", columnDefinition = "bytea")
+    private byte[] hrProofDocumentData;
+
     @Column(name = "iec_cb_released", nullable = false)
     private BigDecimal iecCbReleased;
 
@@ -68,6 +79,16 @@ public class StateFundBreakup {
     @Column(name = "iec_cb_balance", nullable = false)
     private BigDecimal iecCbBalance;
 
+    // Optional proof document for this row's IEC-CB expenditure entry (POST /state-fund-breakup/record).
+    @Column(name = "iec_cb_proof_document_name")
+    private String iecCbProofDocumentName;
+
+    @Column(name = "iec_cb_proof_document_content_type")
+    private String iecCbProofDocumentContentType;
+
+    @Column(name = "iec_cb_proof_document_data", columnDefinition = "bytea")
+    private byte[] iecCbProofDocumentData;
+
     @Column(name = "admin_released", nullable = false)
     private BigDecimal adminReleased;
 
@@ -83,6 +104,16 @@ public class StateFundBreakup {
     // Derived: adminReleased - adminExpenditure. Recomputed by the service on every save.
     @Column(name = "admin_balance", nullable = false)
     private BigDecimal adminBalance;
+
+    // Optional proof document for this row's Admin expenditure entry (POST /state-fund-breakup/record).
+    @Column(name = "admin_proof_document_name")
+    private String adminProofDocumentName;
+
+    @Column(name = "admin_proof_document_content_type")
+    private String adminProofDocumentContentType;
+
+    @Column(name = "admin_proof_document_data", columnDefinition = "bytea")
+    private byte[] adminProofDocumentData;
 
     // Derived: sum of the three *Released fields. Recomputed by the service on every save.
     @Column(name = "total_released", nullable = false)
